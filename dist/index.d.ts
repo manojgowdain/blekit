@@ -1,5 +1,6 @@
 export { LoggerInstance, LoggerStatus, configureLogger, consoleApp, getCurrentStatus, initializeLogger, logs } from './src/handlelogs.js';
 export { AuthConfig, AuthResult, AuthStorage, SignUpResult, UpdateUserAttributes, auth, configureAuth, getAuthClient, getAuthErrorMessage, isNetworkError, isUserAlreadyExistsError, normalizeEmail } from './src/auth.js';
+export { ChatResult, HaloConfig, askHalo, configureHalo } from './src/halo.js';
 export { backgroundServiceOptions, cancelAllNotifications, cancelNotification, configureNotifications, getLastNotificationResponse, isBackgroundServiceRunning, requestNotificationPermission, sendNormalNotification, sleep, startBackgroundService, stopBackgroundService, subscribeToBackgroundBle, subscribeToBackgroundTicks, subscribeToNotificationTaps, updatePersistentNotification, veryIntensiveTask } from './src/bgn.js';
 export { checkForOTAUpdates } from './src/update.js';
 export { autoConnect, connect, destroy, disconnect, getConnectedDevice, getServices, hasActiveMonitor, isConnected, monitorData, monitorHealthMetrics, onStateChange, read, receiveHardwareData, requestBlePermission, scanDevices, sendCommand, stopMonitoring, stopScan, unpair } from './src/ble.js';
