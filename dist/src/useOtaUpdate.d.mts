@@ -7,9 +7,9 @@ type UseOtaUpdateParams = {
  * status: 'idle' | 'available' | 'upToDate' | 'downloading' | 'done' | 'error'
  */
 declare function useOtaUpdate({ url, currentVersion, updatedVersion }: UseOtaUpdateParams): {
-    status: string;
-    progress: number;
-    startUpdate: () => Promise<void>;
+    status: any;
+    progress: any;
+    startUpdate: any;
 };
 
 export { useOtaUpdate as default, useOtaUpdate };

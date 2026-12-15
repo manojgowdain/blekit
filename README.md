@@ -88,6 +88,42 @@ await startBackgroundService({
 });
 ```
 
+## Remote Logging (Telegram)
+
+```typescript
+import { configureLogger, consoleApp } from 'blekit';
+
+// Routes every `consoleApp` call (yours and the SDK's) to a Telegram chat.
+// Until it is configured, `consoleApp` only logs to the console.
+const bot = configureLogger(CHAT_ID, [BOT_TOKEN]);
+bot.initializeLogger(); // watches connectivity and retries failed sends
+
+consoleApp('Hello', { any: 'data' });
+```
+
+## Authentication (Supabase)
+
+```typescript
+import { configureAuth, auth, getAuthErrorMessage } from 'blekit';
+
+// Once, at app start. The session is persisted in AsyncStorage.
+configureAuth({ supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_PUBLISHABLE_KEY });
+
+// In the root component: refresh tokens only while the app is in the foreground.
+useEffect(() => auth.manageAutoRefresh(), []);
+
+try {
+  const { user, session } = await auth.signIn(email, password);
+} catch (error) {
+  alert(getAuthErrorMessage(error));
+}
+```
+
+Also available: `auth.signUp`, `auth.verifySignupCode`, `auth.resendSignupCode`,
+`auth.signOut`, `auth.requestPasswordReset`, `auth.verifyPasswordResetCode`,
+`auth.updatePassword`, `auth.getUser`, `auth.updateUser`, and `getAuthClient()`
+for the underlying Supabase client.
+
 ## Expo Plugin
 
 If you are using Expo, `blekit` includes a config plugin to automatically configure Android background services and Bluetooth permissions.

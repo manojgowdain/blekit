@@ -87,98 +87,10 @@ async function getEnhancedDeviceInfo() {
 }
 
 // src/handlelogs.ts
-var CHAT_ID = "-1003846719897";
-var BOT_TOKENS = [
-  "8548562996:AAEDy-NTQc4xaCF0EK4ApmiN3HxGLAeaOSo",
-  "8606786188:AAGyO5wU68aSROWCa9rEVqeJClIgLnldnRg",
-  "8793104670:AAFqd92PPLP89sPtrrtGX6ibvzuF3J3FT5Q"
-];
 var SEND_DELAY = 2500;
 var MAX_QUEUE_SIZE = 100;
 var AUTO_RETRY_INTERVAL = 3e4;
-var currentBot = 0;
-var lastSendTime = 0;
-var isOnline = false;
-var isProcessing = false;
-var queue = {
-  items: [],
-  pending: [],
-  failed: [],
-  sent: [],
-  stats: {
-    total: 0,
-    sent: 0,
-    failed: 0,
-    pending: 0
-  },
-  add(message) {
-    const item = {
-      id: Date.now() + "_" + Math.random().toString(36).substr(2, 6),
-      message,
-      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-      status: "pending",
-      attempts: 0,
-      maxAttempts: 3,
-      createdAt: Date.now()
-    };
-    this.items.push(item);
-    this.pending.push(item);
-    this.stats.total++;
-    this.stats.pending++;
-    if (this.items.length > MAX_QUEUE_SIZE) {
-      const removed = this.items.shift();
-      if (removed.status === "pending") {
-        this.pending = this.pending.filter((i) => i.id !== removed.id);
-        this.stats.pending--;
-      }
-    }
-    return item;
-  },
-  markSent(id) {
-    const item = this.findItem(id);
-    if (item) {
-      item.status = "sent";
-      item.sentAt = (/* @__PURE__ */ new Date()).toISOString();
-      this.pending = this.pending.filter((i) => i.id !== id);
-      this.sent.push(item);
-      this.stats.sent++;
-      this.stats.pending--;
-    }
-    return item;
-  },
-  markFailed(id, error = null) {
-    const item = this.findItem(id);
-    if (item) {
-      item.attempts++;
-      if (item.attempts >= item.maxAttempts) {
-        item.status = "failed";
-        this.pending = this.pending.filter((i) => i.id !== id);
-        this.failed.push(item);
-        this.stats.failed++;
-        this.stats.pending--;
-      } else {
-        this.pending.push(item);
-      }
-    }
-    return item;
-  },
-  findItem(id) {
-    return this.items.find((i) => i.id === id);
-  },
-  retryFailed() {
-    const failedItems = [...this.failed];
-    if (failedItems.length === 0) return 0;
-    this.failed = [];
-    this.stats.failed -= failedItems.length;
-    failedItems.forEach((item) => {
-      item.status = "pending";
-      item.attempts = 0;
-      this.pending.push(item);
-      this.stats.pending++;
-    });
-    return failedItems.length;
-  }
-};
+var OFFLINE_RECHECK_INTERVAL = 1e4;
 var delay = (ms) => new Promise((r) => setTimeout(r, ms));
 function stringifyData(data) {
   if (data === null) return "null";
@@ -187,129 +99,509 @@ function stringifyData(data) {
   if (typeof data === "string") return data;
   if (typeof data !== "object") return String(data);
   try {
-    return JSON.stringify(data, (key, value) => {
-      if (typeof value === "bigint") return value.toString();
-      if (typeof value === "function") return "[Function]";
-      return value;
-    }, 2);
+    return JSON.stringify(
+      data,
+      (_key, value) => {
+        if (typeof value === "bigint") return value.toString();
+        if (typeof value === "function") return "[Function]";
+        return value;
+      },
+      2
+    );
   } catch {
     return Object.prototype.toString.call(data);
   }
 }
-async function checkOnlineStatus() {
-  const net = await NetInfo2.fetch();
-  isOnline = !!(net.isConnected && net.isInternetReachable);
-  return isOnline;
+function createQueue() {
+  return {
+    items: [],
+    pending: [],
+    failed: [],
+    sent: [],
+    stats: {
+      total: 0,
+      sent: 0,
+      failed: 0,
+      pending: 0
+    },
+    add(message) {
+      const item = {
+        id: Date.now() + "_" + Math.random().toString(36).substring(2, 8),
+        message,
+        timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+        status: "pending",
+        attempts: 0,
+        maxAttempts: 3,
+        createdAt: Date.now()
+      };
+      this.items.push(item);
+      this.pending.push(item);
+      this.stats.total++;
+      this.stats.pending++;
+      if (this.items.length > MAX_QUEUE_SIZE) {
+        const removed = this.items.shift();
+        if (removed && removed.status === "pending") {
+          this.pending = this.pending.filter((i) => i.id !== removed.id);
+          this.stats.pending--;
+        }
+      }
+      return item;
+    },
+    markSent(id) {
+      const item = this.findItem(id);
+      if (item) {
+        item.status = "sent";
+        item.sentAt = (/* @__PURE__ */ new Date()).toISOString();
+        this.pending = this.pending.filter((i) => i.id !== id);
+        this.sent.push(item);
+        this.stats.sent++;
+        this.stats.pending--;
+      }
+      return item;
+    },
+    markFailed(id, _error = null) {
+      const item = this.findItem(id);
+      if (item) {
+        item.attempts++;
+        this.pending = this.pending.filter((i) => i.id !== id);
+        if (item.attempts >= item.maxAttempts) {
+          item.status = "failed";
+          this.failed.push(item);
+          this.stats.failed++;
+          this.stats.pending--;
+        } else {
+          this.pending.push(item);
+        }
+      }
+      return item;
+    },
+    findItem(id) {
+      return this.items.find((i) => i.id === id);
+    },
+    retryFailed() {
+      const failedItems = [...this.failed];
+      if (failedItems.length === 0) return 0;
+      this.failed = [];
+      this.stats.failed -= failedItems.length;
+      failedItems.forEach((item) => {
+        item.status = "pending";
+        item.attempts = 0;
+        this.pending.push(item);
+        this.stats.pending++;
+      });
+      return failedItems.length;
+    }
+  };
 }
-async function sendToTelegram(message) {
-  const token = BOT_TOKENS[currentBot];
-  currentBot = (currentBot + 1) % BOT_TOKENS.length;
-  const url = `https://api.telegram.org/bot${token}/sendMessage`;
-  try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        chat_id: CHAT_ID,
-        text: message
-      })
-    });
-    const data = await response.json();
-    return data.ok === true;
-  } catch (error) {
-    console.error("Telegram send error:", error);
-    return false;
+function logs(chatId, botTokens) {
+  if (!chatId || typeof chatId !== "string") {
+    throw new Error("A valid Telegram chat ID is required.");
   }
-}
-async function processQueue() {
-  if (isProcessing) return;
-  if (queue.pending.length === 0) return;
-  isProcessing = true;
-  try {
-    await checkOnlineStatus();
-    if (!isOnline) {
-      isProcessing = false;
-      setTimeout(processQueue, 1e4);
-      return;
+  if (!Array.isArray(botTokens) || botTokens.filter(Boolean).length === 0) {
+    throw new Error("At least one Telegram bot token is required.");
+  }
+  const tokens = botTokens.filter(Boolean);
+  let currentBot = 0;
+  let lastSendTime = 0;
+  let isOnline = false;
+  let isProcessing = false;
+  let initialized = false;
+  const queue = createQueue();
+  async function checkOnlineStatus() {
+    const net = await NetInfo2.fetch();
+    isOnline = !!(net.isConnected && net.isInternetReachable);
+    return isOnline;
+  }
+  async function sendToTelegram(message) {
+    const token = tokens[currentBot];
+    currentBot = (currentBot + 1) % tokens.length;
+    const url = `https://api.telegram.org/bot${token}/sendMessage`;
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: message
+        })
+      });
+      const rawBody = await response.text();
+      let data = null;
+      try {
+        data = JSON.parse(rawBody);
+      } catch {
+      }
+      if (!response.ok || data?.ok !== true) {
+        console.error(`Telegram API error (${response.status}):`, rawBody);
+        return false;
+      }
+      return true;
+    } catch (error) {
+      console.error("Telegram send error:", error);
+      return false;
     }
-    const item = queue.pending[0];
-    const now = Date.now();
-    const timeSinceLastSend = now - lastSendTime;
-    if (timeSinceLastSend < SEND_DELAY) {
-      await delay(SEND_DELAY - timeSinceLastSend);
-    }
-    const timestamp = (/* @__PURE__ */ new Date()).toLocaleString("en-IN", { hour12: false });
-    const formattedMessage = `[${timestamp}]
+  }
+  async function processQueue() {
+    if (isProcessing) return;
+    if (queue.pending.length === 0) return;
+    isProcessing = true;
+    let waitingForNetwork = false;
+    try {
+      await checkOnlineStatus();
+      if (!isOnline) {
+        waitingForNetwork = true;
+        return;
+      }
+      const item = queue.pending[0];
+      const now = Date.now();
+      const timeSinceLastSend = now - lastSendTime;
+      if (timeSinceLastSend < SEND_DELAY) {
+        await delay(SEND_DELAY - timeSinceLastSend);
+      }
+      const timestamp = (/* @__PURE__ */ new Date()).toLocaleString("en-IN", { hour12: false });
+      const formattedMessage = `[${timestamp}]
 ${item.message}`;
-    const success = await sendToTelegram(formattedMessage);
-    if (success) {
-      queue.markSent(item.id);
-      lastSendTime = Date.now();
-    } else {
-      queue.markFailed(item.id, "Telegram API error");
+      const success = await sendToTelegram(formattedMessage);
+      if (success) {
+        queue.markSent(item.id);
+        lastSendTime = Date.now();
+      } else {
+        queue.markFailed(item.id, "Telegram API error");
+      }
+    } catch (error) {
+      console.error("[QUEUE] Error:", error);
+      if (queue.pending.length > 0) {
+        queue.markFailed(queue.pending[0].id, error?.message ?? String(error));
+      }
+    } finally {
+      isProcessing = false;
+      if (waitingForNetwork) {
+        setTimeout(processQueue, OFFLINE_RECHECK_INTERVAL);
+      } else if (queue.pending.length > 0) {
+        setTimeout(processQueue, 100);
+      }
     }
-  } catch (error) {
-    console.error("[QUEUE] Error:", error);
-    if (queue.pending.length > 0) {
-      queue.markFailed(queue.pending[0].id, error.message);
-    }
-  } finally {
-    isProcessing = false;
-    if (queue.pending.length > 0) {
+  }
+  async function consoleApp2(...args) {
+    const message = args.map((arg) => {
+      if (typeof arg === "string") return arg;
+      return stringifyData(arg);
+    }).join(" ");
+    await checkOnlineStatus();
+    queue.add(message);
+    if (isOnline) {
       setTimeout(processQueue, 100);
     }
   }
+  function getCurrentStatus2() {
+    return {
+      isOnline,
+      status: isOnline ? "online" : "offline",
+      queue: {
+        total: queue.stats.total,
+        pending: queue.stats.pending,
+        sent: queue.stats.sent,
+        failed: queue.stats.failed,
+        items: queue.items.length
+      },
+      processing: isProcessing,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString()
+    };
+  }
+  function initializeLogger2() {
+    if (initialized) {
+      return { consoleApp: consoleApp2, getCurrentStatus: getCurrentStatus2 };
+    }
+    initialized = true;
+    checkOnlineStatus();
+    setInterval(() => {
+      if (isOnline && queue.failed.length > 0) {
+        queue.retryFailed();
+        processQueue();
+      }
+    }, AUTO_RETRY_INTERVAL);
+    NetInfo2.addEventListener((state) => {
+      const wasOnline = isOnline;
+      isOnline = !!(state.isConnected && state.isInternetReachable);
+      if (isOnline !== wasOnline) {
+        if (isOnline) {
+          consoleApp2("\u{1F7E2} Device is now ONLINE");
+          setTimeout(processQueue, 1e3);
+        } else {
+          consoleApp2("\u{1F534} Device is now OFFLINE");
+        }
+      }
+    });
+    consoleApp2("\u{1F4F1} Logger initialized");
+    return { consoleApp: consoleApp2, getCurrentStatus: getCurrentStatus2 };
+  }
+  return { consoleApp: consoleApp2, getCurrentStatus: getCurrentStatus2, initializeLogger: initializeLogger2 };
+}
+var activeLogger = null;
+var activeLoggerKey = null;
+function configureLogger(chatId, botTokens) {
+  const key = JSON.stringify([chatId, botTokens]);
+  if (activeLogger && activeLoggerKey === key) {
+    return activeLogger;
+  }
+  activeLogger = logs(chatId, botTokens);
+  activeLoggerKey = key;
+  return activeLogger;
 }
 async function consoleApp(...args) {
-  const message = args.map((arg) => {
-    if (typeof arg === "string") return arg;
-    return stringifyData(arg);
-  }).join(" ");
-  await checkOnlineStatus();
-  queue.add(message);
-  if (isOnline) {
-    setTimeout(processQueue, 100);
+  if (activeLogger) {
+    return activeLogger.consoleApp(...args);
   }
+  console.log(...args);
 }
 function getCurrentStatus() {
+  if (activeLogger) {
+    return activeLogger.getCurrentStatus();
+  }
   return {
-    isOnline,
-    status: isOnline ? "online" : "offline",
-    queue: {
-      total: queue.stats.total,
-      pending: queue.stats.pending,
-      sent: queue.stats.sent,
-      failed: queue.stats.failed,
-      items: queue.items.length
-    },
-    processing: isProcessing,
+    isOnline: false,
+    status: "offline",
+    queue: { total: 0, pending: 0, sent: 0, failed: 0, items: 0 },
+    processing: false,
     timestamp: (/* @__PURE__ */ new Date()).toISOString()
   };
 }
 function initializeLogger() {
-  checkOnlineStatus();
-  setInterval(() => {
-    if (isOnline && queue.failed.length > 0) {
-      queue.retryFailed();
-      processQueue();
-    }
-  }, AUTO_RETRY_INTERVAL);
-  NetInfo2.addEventListener((state) => {
-    const wasOnline = isOnline;
-    isOnline = state.isConnected && state.isInternetReachable;
-    if (isOnline !== wasOnline) {
-      if (isOnline) {
-        consoleApp("\u{1F7E2} Device is now ONLINE");
-        setTimeout(processQueue, 1e3);
-      } else {
-        consoleApp("\u{1F534} Device is now OFFLINE");
-      }
+  if (activeLogger) {
+    return activeLogger.initializeLogger();
+  }
+  return { consoleApp, getCurrentStatus };
+}
+
+// src/auth.ts
+import "react-native-url-polyfill/auto";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { AppState } from "react-native";
+import {
+  createClient
+} from "@supabase/supabase-js";
+var client = null;
+var clientKey = null;
+function configureAuth(config) {
+  if (!config?.supabaseUrl || !config?.supabaseKey) {
+    throw new Error("configureAuth needs a supabaseUrl and a supabaseKey.");
+  }
+  const key = `${config.supabaseUrl}|${config.supabaseKey}`;
+  if (client && clientKey === key) {
+    return client;
+  }
+  client = createClient(config.supabaseUrl, config.supabaseKey, {
+    auth: {
+      storage: config.storage ?? AsyncStorage,
+      autoRefreshToken: true,
+      persistSession: true,
+      detectSessionInUrl: false
     }
   });
-  consoleApp("\u{1F4F1} Logger initialized");
-  return { consoleApp, getCurrentStatus };
+  clientKey = key;
+  return client;
+}
+function getAuthClient() {
+  if (!client) {
+    throw new Error(
+      "blekit auth is not configured. Call configureAuth() when the app starts."
+    );
+  }
+  return client;
+}
+function normalizeEmail(email) {
+  return String(email ?? "").trim().toLowerCase();
+}
+function withCode(message, code) {
+  return Object.assign(new Error(message), { code });
+}
+async function signUp(email, password, metadata = {}) {
+  const { data, error } = await getAuthClient().auth.signUp({
+    email: normalizeEmail(email),
+    password,
+    options: { data: metadata }
+  });
+  if (error) throw error;
+  if (!data?.user) {
+    throw new Error("Signup failed. Please try again.");
+  }
+  if (Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+    throw withCode("User already registered", "user_already_exists");
+  }
+  return {
+    user: data.user,
+    session: data.session ?? null,
+    requiresEmailConfirmation: !data.session
+  };
+}
+async function signIn(email, password) {
+  const { data, error } = await getAuthClient().auth.signInWithPassword({
+    email: normalizeEmail(email),
+    password
+  });
+  if (error) throw error;
+  return { user: data.user, session: data.session };
+}
+async function verifySignupCode(email, code) {
+  const { data, error } = await getAuthClient().auth.verifyOtp({
+    email: normalizeEmail(email),
+    token: String(code).trim(),
+    type: "email"
+  });
+  if (error) throw error;
+  if (!data?.user || !data?.session) {
+    throw new Error("Could not verify the code. Please try again.");
+  }
+  return { user: data.user, session: data.session };
+}
+async function resendSignupCode(email) {
+  const { error } = await getAuthClient().auth.resend({
+    type: "signup",
+    email: normalizeEmail(email)
+  });
+  if (error) throw error;
+}
+async function signOut() {
+  try {
+    const { error } = await getAuthClient().auth.signOut({ scope: "local" });
+    if (error) console.log("Supabase sign out failed:", error.message);
+  } catch (error) {
+    console.log("Supabase sign out failed:", error);
+  }
+}
+async function requestPasswordReset(email) {
+  const normalizedEmail = normalizeEmail(email);
+  const { error } = await getAuthClient().auth.resetPasswordForEmail(normalizedEmail);
+  if (error) throw error;
+  return normalizedEmail;
+}
+async function verifyPasswordResetCode(email, code) {
+  const { data, error } = await getAuthClient().auth.verifyOtp({
+    email: normalizeEmail(email),
+    token: String(code).trim(),
+    type: "recovery"
+  });
+  if (error) throw error;
+  if (!data?.session) {
+    throw new Error("Could not verify the code. Please try again.");
+  }
+  return data.session;
+}
+async function updatePassword(password) {
+  const { error } = await getAuthClient().auth.updateUser({ password });
+  if (error) throw error;
+  await signOut();
+}
+async function getUser() {
+  const { data, error } = await getAuthClient().auth.getUser();
+  if (error) throw error;
+  if (!data?.user) {
+    throw new Error("No authenticated user found.");
+  }
+  return data.user;
+}
+async function updateUser(attributes) {
+  const { data, error } = await getAuthClient().auth.updateUser(attributes);
+  if (error) throw error;
+  return data.user;
+}
+function manageAutoRefresh() {
+  const supabase = getAuthClient();
+  const apply = (appState) => {
+    const change = appState === "active" ? supabase.auth.startAutoRefresh() : supabase.auth.stopAutoRefresh();
+    Promise.resolve(change).catch(
+      (error) => console.log("Unable to update Supabase auth refresh state:", error)
+    );
+  };
+  apply(AppState.currentState);
+  const subscription = AppState.addEventListener("change", apply);
+  return () => {
+    subscription.remove();
+    Promise.resolve(supabase.auth.stopAutoRefresh()).catch(() => {
+    });
+  };
+}
+var auth = {
+  signUp,
+  signIn,
+  verifySignupCode,
+  resendSignupCode,
+  signOut,
+  requestPasswordReset,
+  verifyPasswordResetCode,
+  updatePassword,
+  getUser,
+  updateUser,
+  manageAutoRefresh
+};
+var NETWORK_PATTERNS = [
+  "network request failed",
+  "failed to fetch",
+  "network error",
+  "fetch failed",
+  "timeout"
+];
+function isNetworkError(error) {
+  if (!error) return false;
+  if (error.name === "AuthRetryableFetchError") return true;
+  const message = String(error.message || "").toLowerCase();
+  return NETWORK_PATTERNS.some((p) => message.includes(p));
+}
+function isUserAlreadyExistsError(error) {
+  if (!error) return false;
+  const code = error.code || "";
+  const message = String(error.message || "").toLowerCase();
+  return code === "user_already_exists" || code === "email_exists" || message.includes("already registered") || message.includes("already been registered") || message.includes("already exists");
+}
+function getAuthErrorMessage(error, fallback = "Something went wrong. Please try again.") {
+  if (!error) return fallback;
+  if (Array.isArray(error.issues) && error.issues[0]?.message) {
+    return error.issues[0].message;
+  }
+  if (isNetworkError(error)) {
+    return "No internet connection. Please check your network and try again.";
+  }
+  const code = error.code || "";
+  const message = String(error.message || "").toLowerCase();
+  if (code === "invalid_credentials" || message.includes("invalid login credentials")) {
+    return "Invalid email or password.";
+  }
+  if (code === "email_not_confirmed" || message.includes("email not confirmed")) {
+    return "Please verify your email before logging in.";
+  }
+  if (isUserAlreadyExistsError(error)) {
+    return "An account with this email already exists. Please log in instead.";
+  }
+  if (code === "otp_expired" || message.includes("token has expired") || message.includes("otp has expired") || message.includes("invalid otp")) {
+    return "This code is invalid or has expired. Please request a new one.";
+  }
+  if (code === "same_password" || message.includes("should be different")) {
+    return "Your new password must be different from your old password.";
+  }
+  if (code === "weak_password" || message.includes("password should")) {
+    return error.message;
+  }
+  if (code === "email_address_not_authorized" || message.includes("not authorized")) {
+    return "We couldn't send an email to this address. Please contact support.";
+  }
+  if (code === "signup_disabled" || message.includes("signups not allowed")) {
+    return "New sign ups are currently disabled.";
+  }
+  if (code === "email_address_invalid" || message.includes("email address") && message.includes("invalid")) {
+    return "Please enter a valid email address.";
+  }
+  if (message.includes("for security purposes")) {
+    return error.message;
+  }
+  if (error.status === 429 || code.startsWith("over_") || message.includes("rate limit") || message.includes("too many requests")) {
+    return "Too many attempts. Please wait a few minutes and try again.";
+  }
+  if (error.name === "AuthSessionMissingError" || message.includes("session missing")) {
+    return "Your session has expired. Please log out and log in again.";
+  }
+  return fallback;
 }
 
 // src/bgn.ts
@@ -321,7 +613,7 @@ import * as Notifications from "expo-notifications";
 import "react-native-get-random-values";
 import { BleManager } from "react-native-ble-plx";
 import { Platform, PermissionsAndroid } from "react-native";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import AsyncStorage2 from "@react-native-async-storage/async-storage";
 import { decode as atob, encode as btoa } from "base-64";
 
 // src/BLEConfig.ts
@@ -1330,16 +1622,16 @@ var BLEService = class {
     if (!parsed.success) {
       return false;
     }
-    await AsyncStorage.setItem(LAST_DEVICE_ID_KEY, parsed.data);
+    await AsyncStorage2.setItem(LAST_DEVICE_ID_KEY, parsed.data);
     return true;
   }
   async getRememberedDeviceId() {
-    const deviceId = await AsyncStorage.getItem(LAST_DEVICE_ID_KEY);
+    const deviceId = await AsyncStorage2.getItem(LAST_DEVICE_ID_KEY);
     const parsed = DeviceIdSchema.safeParse(deviceId);
     return parsed.success ? parsed.data : null;
   }
   async clearRememberedDeviceId() {
-    await AsyncStorage.removeItem(LAST_DEVICE_ID_KEY);
+    await AsyncStorage2.removeItem(LAST_DEVICE_ID_KEY);
   }
   /* ============================================================
      DESTROY
@@ -1893,17 +2185,22 @@ function usePhoneRingtone(audioSource) {
   };
 }
 export {
+  auth,
   autoConnect,
   backgroundServiceOptions,
   cancelAllNotifications,
   cancelNotification,
   checkForOTAUpdates,
+  configureAuth,
+  configureLogger,
   configureNotifications,
   connect,
   consoleApp,
   destroy,
   disconnect,
   downloadAndInstallApk,
+  getAuthClient,
+  getAuthErrorMessage,
   getConnectedDevice,
   getCurrentStatus,
   getEnhancedDeviceInfo as getDeviceInfo,
@@ -1913,9 +2210,13 @@ export {
   initializeLogger,
   isBackgroundServiceRunning,
   isConnected,
+  isNetworkError,
   isNewVersionAvailable,
+  isUserAlreadyExistsError,
+  logs,
   monitorData,
   monitorHealthMetrics,
+  normalizeEmail,
   onStateChange,
   read,
   receiveHardwareData,

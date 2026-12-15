@@ -1,4 +1,5 @@
-export { consoleApp, getCurrentStatus, initializeLogger } from './src/handlelogs.js';
+export { LoggerInstance, LoggerStatus, configureLogger, consoleApp, getCurrentStatus, initializeLogger, logs } from './src/handlelogs.js';
+export { AuthConfig, AuthResult, AuthStorage, SignUpResult, UpdateUserAttributes, auth, configureAuth, getAuthClient, getAuthErrorMessage, isNetworkError, isUserAlreadyExistsError, normalizeEmail } from './src/auth.js';
 export { backgroundServiceOptions, cancelAllNotifications, cancelNotification, configureNotifications, getLastNotificationResponse, isBackgroundServiceRunning, requestNotificationPermission, sendNormalNotification, sleep, startBackgroundService, stopBackgroundService, subscribeToBackgroundBle, subscribeToBackgroundTicks, subscribeToNotificationTaps, updatePersistentNotification, veryIntensiveTask } from './src/bgn.js';
 export { checkForOTAUpdates } from './src/update.js';
 export { autoConnect, connect, destroy, disconnect, getConnectedDevice, getServices, hasActiveMonitor, isConnected, monitorData, monitorHealthMetrics, onStateChange, read, receiveHardwareData, requestBlePermission, scanDevices, sendCommand, stopMonitoring, stopScan, unpair } from './src/ble.js';
@@ -6,6 +7,7 @@ export { default as useOtaUpdate } from './src/useOtaUpdate.js';
 export { downloadAndInstallApk, isNewVersionAvailable, requestInstallPermission, runOtaUpdate } from './src/otaUpdate.js';
 export { usePhoneRingtone } from './src/RingThePhone.js';
 export { default as getDeviceInfo } from './src/info.js';
+export { Session as AuthSession, User as AuthUser } from '@supabase/supabase-js';
 import 'react-native';
 import 'expo-notifications';
 import 'react-native-ble-plx';
