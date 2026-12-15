@@ -1,3 +1,5 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
+
 /* ============================================================
    CONFIG
 ============================================================ */
@@ -6,15 +8,35 @@ const GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions";
 const DEFAULT_MODEL = "openai/gpt-oss-20b";
 const DEFAULT_TIMEOUT_MS = 60000;
 const LIVE_DATA_MAX_CHARS = 6000;
+const DEFAULT_LIMITS = { perHour: 15, perDay: 50 };
+const USAGE_KEY = "blekit:halo:usage";
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+const MAX_HISTORY_MESSAGES = 6;
+const MAX_HISTORY_CHARS = 600;
+
+export interface HaloLimits {
+  /** Groq calls allowed per rolling hour on this phone. Default 15. */
+  perHour?: number;
+  /** Groq calls allowed per rolling 24 hours on this phone. Default 50. */
+  perDay?: number;
+}
+
+export interface HaloHistoryMessage {
+  role: "user" | "assistant";
+  content: string;
+}
 
 export interface HaloConfig {
   /** Groq API key. It ships inside the app, so anyone with the app can read it. */
   apiKey: string;
   model?: string;
   timeoutMs?: number;
+  /** Usage limit per phone. Answers your app serves from its own cache don't count. */
+  limits?: HaloLimits;
 }
 
-let haloConfig: Required<HaloConfig> | null = null;
+let haloConfig: (Required<Omit<HaloConfig, "limits">> & { limits: Required<HaloLimits> }) | null = null;
 
 /** Call once at app start, before askHalo. */
 export function configureHalo(config: HaloConfig): void {
@@ -25,12 +47,76 @@ export function configureHalo(config: HaloConfig): void {
     apiKey: config.apiKey,
     model: config.model || DEFAULT_MODEL,
     timeoutMs: config.timeoutMs || DEFAULT_TIMEOUT_MS,
+    limits: {
+      perHour: config.limits?.perHour ?? DEFAULT_LIMITS.perHour,
+      perDay: config.limits?.perDay ?? DEFAULT_LIMITS.perDay,
+    },
   };
 }
 
 /* ============================================================
    TYPES
 ============================================================ */
+
+/* ============================================================
+   USAGE LIMIT (per phone, rolling hour and day)
+============================================================ */
+
+async function readUsage(): Promise<number[]> {
+  try {
+    const raw = await AsyncStorage.getItem(USAGE_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    const since = Date.now() - DAY_MS;
+    return Array.isArray(list) ? list.filter((t) => typeof t === "number" && t > since) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** How many Halo questions are left on this phone, and when the next one frees up. */
+export async function getHaloUsage() {
+  const limits = haloConfig?.limits ?? DEFAULT_LIMITS;
+  const usage = await readUsage();
+  const now = Date.now();
+  const lastHour = usage.filter((t) => t > now - HOUR_MS);
+  return {
+    usedThisHour: lastHour.length,
+    usedToday: usage.length,
+    limits,
+    remainingThisHour: Math.max(0, limits.perHour - lastHour.length),
+    remainingToday: Math.max(0, limits.perDay - usage.length),
+  };
+}
+
+// Throws a "halo_rate_limited" error when a limit is reached; otherwise
+// records this call.
+async function useOneQuestion(limits: Required<HaloLimits>): Promise<void> {
+  const usage = await readUsage();
+  const now = Date.now();
+  const lastHour = usage.filter((t) => t > now - HOUR_MS);
+
+  let retryAfterMs = 0;
+  if (usage.length >= limits.perDay) {
+    retryAfterMs = usage[0] + DAY_MS - now;
+  } else if (lastHour.length >= limits.perHour) {
+    retryAfterMs = lastHour[0] + HOUR_MS - now;
+  }
+
+  if (retryAfterMs > 0) {
+    const minutes = Math.max(1, Math.ceil(retryAfterMs / 60000));
+    throw Object.assign(
+      new Error(`Halo's question limit is reached. Try again in about ${minutes} min.`),
+      { code: "halo_rate_limited", retryAfterMs }
+    );
+  }
+
+  usage.push(now);
+  await AsyncStorage.setItem(USAGE_KEY, JSON.stringify(usage)).catch(() => {});
+}
+
+export function isHaloRateLimited(error: any): boolean {
+  return error?.code === "halo_rate_limited";
+}
 
 export interface ChatResult {
   success: boolean;
@@ -85,6 +171,7 @@ async function askGroq(
   language: string,
   liveData: string,
   userName: string,
+  history: HaloHistoryMessage[],
 ): Promise<string> {
   if (!haloConfig) {
     throw new Error("Halo is not configured. Call configureHalo() when the app starts.");
@@ -234,6 +321,8 @@ maintaining the Halo identity.
         model: haloConfig.model,
         messages: [
           { role: "system", content: systemPrompt },
+          // Earlier turns, so follow-ups like "and my SpO2?" make sense.
+          ...history,
           { role: "user", content: prompt },
         ],
         temperature: 0.2,
@@ -277,7 +366,13 @@ maintaining the Halo identity.
 
 export async function askHalo(
   prompt: string,
-  options?: { language?: string; data?: unknown; userName?: string },
+  options?: {
+    language?: string;
+    data?: unknown;
+    userName?: string;
+    /** Recent conversation, oldest first. Only the last few turns are sent. */
+    history?: HaloHistoryMessage[];
+  },
 ): Promise<ChatResult> {
   const cleanPrompt = (prompt || "").trim();
 
@@ -291,7 +386,17 @@ export async function askHalo(
 
   const userName = (options?.userName || "").trim();
 
-  const answer = await askGroq(cleanPrompt, language, liveData, userName);
+  const history = (options?.history || [])
+    .filter((m) => (m?.role === "user" || m?.role === "assistant") && m.content)
+    .slice(-MAX_HISTORY_MESSAGES)
+    .map((m) => ({ role: m.role, content: String(m.content).slice(0, MAX_HISTORY_CHARS) }));
+
+  if (!haloConfig) {
+    throw new Error("Halo is not configured. Call configureHalo() when the app starts.");
+  }
+  await useOneQuestion(haloConfig.limits);
+
+  const answer = await askGroq(cleanPrompt, language, liveData, userName, history);
 
   return {
     success: true,

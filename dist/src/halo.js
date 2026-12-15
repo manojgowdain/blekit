@@ -1,6 +1,8 @@
+var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -14,19 +16,36 @@ var __copyProps = (to, from, except, desc) => {
   }
   return to;
 };
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
 // src/halo.ts
 var halo_exports = {};
 __export(halo_exports, {
   askHalo: () => askHalo,
-  configureHalo: () => configureHalo
+  configureHalo: () => configureHalo,
+  getHaloUsage: () => getHaloUsage,
+  isHaloRateLimited: () => isHaloRateLimited
 });
 module.exports = __toCommonJS(halo_exports);
+var import_async_storage = __toESM(require("@react-native-async-storage/async-storage"));
 var GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions";
 var DEFAULT_MODEL = "openai/gpt-oss-20b";
 var DEFAULT_TIMEOUT_MS = 6e4;
 var LIVE_DATA_MAX_CHARS = 6e3;
+var DEFAULT_LIMITS = { perHour: 15, perDay: 50 };
+var USAGE_KEY = "blekit:halo:usage";
+var HOUR_MS = 60 * 60 * 1e3;
+var DAY_MS = 24 * HOUR_MS;
+var MAX_HISTORY_MESSAGES = 6;
+var MAX_HISTORY_CHARS = 600;
 var haloConfig = null;
 function configureHalo(config) {
   if (!config?.apiKey) {
@@ -35,8 +54,59 @@ function configureHalo(config) {
   haloConfig = {
     apiKey: config.apiKey,
     model: config.model || DEFAULT_MODEL,
-    timeoutMs: config.timeoutMs || DEFAULT_TIMEOUT_MS
+    timeoutMs: config.timeoutMs || DEFAULT_TIMEOUT_MS,
+    limits: {
+      perHour: config.limits?.perHour ?? DEFAULT_LIMITS.perHour,
+      perDay: config.limits?.perDay ?? DEFAULT_LIMITS.perDay
+    }
   };
+}
+async function readUsage() {
+  try {
+    const raw = await import_async_storage.default.getItem(USAGE_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    const since = Date.now() - DAY_MS;
+    return Array.isArray(list) ? list.filter((t) => typeof t === "number" && t > since) : [];
+  } catch {
+    return [];
+  }
+}
+async function getHaloUsage() {
+  const limits = haloConfig?.limits ?? DEFAULT_LIMITS;
+  const usage = await readUsage();
+  const now = Date.now();
+  const lastHour = usage.filter((t) => t > now - HOUR_MS);
+  return {
+    usedThisHour: lastHour.length,
+    usedToday: usage.length,
+    limits,
+    remainingThisHour: Math.max(0, limits.perHour - lastHour.length),
+    remainingToday: Math.max(0, limits.perDay - usage.length)
+  };
+}
+async function useOneQuestion(limits) {
+  const usage = await readUsage();
+  const now = Date.now();
+  const lastHour = usage.filter((t) => t > now - HOUR_MS);
+  let retryAfterMs = 0;
+  if (usage.length >= limits.perDay) {
+    retryAfterMs = usage[0] + DAY_MS - now;
+  } else if (lastHour.length >= limits.perHour) {
+    retryAfterMs = lastHour[0] + HOUR_MS - now;
+  }
+  if (retryAfterMs > 0) {
+    const minutes = Math.max(1, Math.ceil(retryAfterMs / 6e4));
+    throw Object.assign(
+      new Error(`Halo's question limit is reached. Try again in about ${minutes} min.`),
+      { code: "halo_rate_limited", retryAfterMs }
+    );
+  }
+  usage.push(now);
+  await import_async_storage.default.setItem(USAGE_KEY, JSON.stringify(usage)).catch(() => {
+  });
+}
+function isHaloRateLimited(error) {
+  return error?.code === "halo_rate_limited";
 }
 function formatLiveData(data) {
   if (data === null || data === void 0) return "";
@@ -62,7 +132,7 @@ function formatLiveData(data) {
   }
   return text;
 }
-async function askGroq(prompt, language, liveData, userName) {
+async function askGroq(prompt, language, liveData, userName, history) {
   if (!haloConfig) {
     throw new Error("Halo is not configured. Call configureHalo() when the app starts.");
   }
@@ -207,6 +277,8 @@ maintaining the Halo identity.
         model: haloConfig.model,
         messages: [
           { role: "system", content: systemPrompt },
+          // Earlier turns, so follow-ups like "and my SpO2?" make sense.
+          ...history,
           { role: "user", content: prompt }
         ],
         temperature: 0.2,
@@ -248,7 +320,12 @@ async function askHalo(prompt, options) {
   const liveData = formatLiveData(options?.data);
   const usedLiveData = liveData.length > 0;
   const userName = (options?.userName || "").trim();
-  const answer = await askGroq(cleanPrompt, language, liveData, userName);
+  const history = (options?.history || []).filter((m) => (m?.role === "user" || m?.role === "assistant") && m.content).slice(-MAX_HISTORY_MESSAGES).map((m) => ({ role: m.role, content: String(m.content).slice(0, MAX_HISTORY_CHARS) }));
+  if (!haloConfig) {
+    throw new Error("Halo is not configured. Call configureHalo() when the app starts.");
+  }
+  await useOneQuestion(haloConfig.limits);
+  const answer = await askGroq(cleanPrompt, language, liveData, userName, history);
   return {
     success: true,
     question: cleanPrompt,
@@ -259,6 +336,8 @@ async function askHalo(prompt, options) {
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   askHalo,
-  configureHalo
+  configureHalo,
+  getHaloUsage,
+  isHaloRateLimited
 });
 //# sourceMappingURL=halo.js.map

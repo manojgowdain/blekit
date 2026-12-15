@@ -51,12 +51,14 @@ __export(index_exports, {
   getConnectedDevice: () => getConnectedDevice,
   getCurrentStatus: () => getCurrentStatus,
   getDeviceInfo: () => getEnhancedDeviceInfo,
+  getHaloUsage: () => getHaloUsage,
   getLastNotificationResponse: () => getLastNotificationResponse,
   getServices: () => getServices,
   hasActiveMonitor: () => hasActiveMonitor,
   initializeLogger: () => initializeLogger,
   isBackgroundServiceRunning: () => isBackgroundServiceRunning,
   isConnected: () => isConnected,
+  isHaloRateLimited: () => isHaloRateLimited,
   isNetworkError: () => isNetworkError,
   isNewVersionAvailable: () => isNewVersionAvailable,
   isSkoegleCancelled: () => isSkoegleCancelled,
@@ -697,10 +699,17 @@ function getAuthErrorMessage(error, fallback = "Something went wrong. Please try
 }
 
 // src/halo.ts
+var import_async_storage2 = __toESM(require("@react-native-async-storage/async-storage"));
 var GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions";
 var DEFAULT_MODEL = "openai/gpt-oss-20b";
 var DEFAULT_TIMEOUT_MS = 6e4;
 var LIVE_DATA_MAX_CHARS = 6e3;
+var DEFAULT_LIMITS = { perHour: 15, perDay: 50 };
+var USAGE_KEY = "blekit:halo:usage";
+var HOUR_MS = 60 * 60 * 1e3;
+var DAY_MS = 24 * HOUR_MS;
+var MAX_HISTORY_MESSAGES = 6;
+var MAX_HISTORY_CHARS = 600;
 var haloConfig = null;
 function configureHalo(config2) {
   if (!config2?.apiKey) {
@@ -709,8 +718,59 @@ function configureHalo(config2) {
   haloConfig = {
     apiKey: config2.apiKey,
     model: config2.model || DEFAULT_MODEL,
-    timeoutMs: config2.timeoutMs || DEFAULT_TIMEOUT_MS
+    timeoutMs: config2.timeoutMs || DEFAULT_TIMEOUT_MS,
+    limits: {
+      perHour: config2.limits?.perHour ?? DEFAULT_LIMITS.perHour,
+      perDay: config2.limits?.perDay ?? DEFAULT_LIMITS.perDay
+    }
   };
+}
+async function readUsage() {
+  try {
+    const raw = await import_async_storage2.default.getItem(USAGE_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    const since = Date.now() - DAY_MS;
+    return Array.isArray(list) ? list.filter((t) => typeof t === "number" && t > since) : [];
+  } catch {
+    return [];
+  }
+}
+async function getHaloUsage() {
+  const limits = haloConfig?.limits ?? DEFAULT_LIMITS;
+  const usage = await readUsage();
+  const now = Date.now();
+  const lastHour = usage.filter((t) => t > now - HOUR_MS);
+  return {
+    usedThisHour: lastHour.length,
+    usedToday: usage.length,
+    limits,
+    remainingThisHour: Math.max(0, limits.perHour - lastHour.length),
+    remainingToday: Math.max(0, limits.perDay - usage.length)
+  };
+}
+async function useOneQuestion(limits) {
+  const usage = await readUsage();
+  const now = Date.now();
+  const lastHour = usage.filter((t) => t > now - HOUR_MS);
+  let retryAfterMs = 0;
+  if (usage.length >= limits.perDay) {
+    retryAfterMs = usage[0] + DAY_MS - now;
+  } else if (lastHour.length >= limits.perHour) {
+    retryAfterMs = lastHour[0] + HOUR_MS - now;
+  }
+  if (retryAfterMs > 0) {
+    const minutes = Math.max(1, Math.ceil(retryAfterMs / 6e4));
+    throw Object.assign(
+      new Error(`Halo's question limit is reached. Try again in about ${minutes} min.`),
+      { code: "halo_rate_limited", retryAfterMs }
+    );
+  }
+  usage.push(now);
+  await import_async_storage2.default.setItem(USAGE_KEY, JSON.stringify(usage)).catch(() => {
+  });
+}
+function isHaloRateLimited(error) {
+  return error?.code === "halo_rate_limited";
 }
 function formatLiveData(data) {
   if (data === null || data === void 0) return "";
@@ -736,7 +796,7 @@ function formatLiveData(data) {
   }
   return text;
 }
-async function askGroq(prompt, language, liveData, userName) {
+async function askGroq(prompt, language, liveData, userName, history) {
   if (!haloConfig) {
     throw new Error("Halo is not configured. Call configureHalo() when the app starts.");
   }
@@ -881,6 +941,8 @@ maintaining the Halo identity.
         model: haloConfig.model,
         messages: [
           { role: "system", content: systemPrompt },
+          // Earlier turns, so follow-ups like "and my SpO2?" make sense.
+          ...history,
           { role: "user", content: prompt }
         ],
         temperature: 0.2,
@@ -922,7 +984,12 @@ async function askHalo(prompt, options) {
   const liveData = formatLiveData(options?.data);
   const usedLiveData = liveData.length > 0;
   const userName = (options?.userName || "").trim();
-  const answer = await askGroq(cleanPrompt, language, liveData, userName);
+  const history = (options?.history || []).filter((m) => (m?.role === "user" || m?.role === "assistant") && m.content).slice(-MAX_HISTORY_MESSAGES).map((m) => ({ role: m.role, content: String(m.content).slice(0, MAX_HISTORY_CHARS) }));
+  if (!haloConfig) {
+    throw new Error("Halo is not configured. Call configureHalo() when the app starts.");
+  }
+  await useOneQuestion(haloConfig.limits);
+  const answer = await askGroq(cleanPrompt, language, liveData, userName, history);
   return {
     success: true,
     question: cleanPrompt,
@@ -1078,7 +1145,7 @@ var Notifications = __toESM(require("expo-notifications"));
 var import_react_native_get_random_values = require("react-native-get-random-values");
 var import_react_native_ble_plx = require("react-native-ble-plx");
 var import_react_native2 = require("react-native");
-var import_async_storage2 = __toESM(require("@react-native-async-storage/async-storage"));
+var import_async_storage3 = __toESM(require("@react-native-async-storage/async-storage"));
 var import_base_64 = require("base-64");
 
 // src/BLEConfig.ts
@@ -2087,16 +2154,16 @@ var BLEService = class {
     if (!parsed.success) {
       return false;
     }
-    await import_async_storage2.default.setItem(LAST_DEVICE_ID_KEY, parsed.data);
+    await import_async_storage3.default.setItem(LAST_DEVICE_ID_KEY, parsed.data);
     return true;
   }
   async getRememberedDeviceId() {
-    const deviceId = await import_async_storage2.default.getItem(LAST_DEVICE_ID_KEY);
+    const deviceId = await import_async_storage3.default.getItem(LAST_DEVICE_ID_KEY);
     const parsed = DeviceIdSchema.safeParse(deviceId);
     return parsed.success ? parsed.data : null;
   }
   async clearRememberedDeviceId() {
-    await import_async_storage2.default.removeItem(LAST_DEVICE_ID_KEY);
+    await import_async_storage3.default.removeItem(LAST_DEVICE_ID_KEY);
   }
   /* ============================================================
      DESTROY
@@ -2673,12 +2740,14 @@ function usePhoneRingtone(audioSource) {
   getConnectedDevice,
   getCurrentStatus,
   getDeviceInfo,
+  getHaloUsage,
   getLastNotificationResponse,
   getServices,
   hasActiveMonitor,
   initializeLogger,
   isBackgroundServiceRunning,
   isConnected,
+  isHaloRateLimited,
   isNetworkError,
   isNewVersionAvailable,
   isSkoegleCancelled,
