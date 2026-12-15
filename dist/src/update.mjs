@@ -13,9 +13,9 @@ import DeviceInfo from "react-native-device-info";
 
 // src/handlelogs.ts
 var activeLogger = null;
-async function consoleApp(...args) {
+async function logEvent(title, details, level = "info") {
   if (activeLogger) {
-    return activeLogger.consoleApp(...args);
+    return activeLogger.logEvent(title, details, level);
   }
 }
 
@@ -1121,7 +1121,6 @@ var updatePersistentNotification = async (options = {}) => {
 // src/update.ts
 async function checkForOTAUpdates() {
   if (__DEV__) {
-    consoleApp("Skipping OTA check (development mode)");
     updatePersistentNotification({
       title: "OTA Update Check",
       body: "Skipping OTA check (development mode)"
@@ -1129,35 +1128,32 @@ async function checkForOTAUpdates() {
     return;
   }
   if (Updates.isEmbeddedLaunch) {
-    consoleApp("Embedded launch");
     updatePersistentNotification({
       title: "OTA Update Check",
       body: "Embedded launch"
     });
   }
+  const build = {
+    channel: Updates.channel || "\u2014",
+    runtimeVersion: Updates.runtimeVersion || "\u2014",
+    runningUpdate: Updates.isEmbeddedLaunch ? "built-in code (no OTA yet)" : Updates.updateId || "\u2014"
+  };
   try {
-    consoleApp("==================================");
-    consoleApp("Checking for OTA Updates...");
-    consoleApp("Channel: " + Updates.channel);
-    consoleApp("Runtime Version: " + Updates.runtimeVersion);
-    consoleApp("Update ID: " + Updates.updateId);
-    consoleApp("==================================");
     const update = await Updates.checkForUpdateAsync();
     if (update.isAvailable) {
-      consoleApp("New OTA update available");
+      logEvent("App update found, downloading and restarting", build);
       updatePersistentNotification({
         title: "OTA Update Available",
         body: "Downloading update..."
       });
       await Updates.fetchUpdateAsync();
-      consoleApp("Reloading...");
       updatePersistentNotification({
         title: "OTA Update Downloaded",
         body: "Reloading app..."
       });
       await Updates.reloadAsync();
     } else {
-      consoleApp("Already up to date");
+      logEvent("App is up to date", build, "success");
       updatePersistentNotification({
         title: "OTA Update Check",
         body: "Already up to date"
@@ -1166,9 +1162,9 @@ async function checkForOTAUpdates() {
   } catch (e) {
     updatePersistentNotification({
       title: "OTA Update Error",
-      body: e.message || "Unknown error"
+      body: e?.message || "Unknown error"
     });
-    consoleApp("OTA Update Error: " + e);
+    logEvent("App update check failed", { ...build, error: e?.message || String(e) }, "error");
   }
 }
 export {

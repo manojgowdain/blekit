@@ -66,6 +66,7 @@ __export(index_exports, {
   isTelegramLoggerConfigured: () => isTelegramLoggerConfigured,
   isTelegramLoggingEnabled: () => isTelegramLoggingEnabled,
   isUserAlreadyExistsError: () => isUserAlreadyExistsError,
+  logEvent: () => logEvent,
   logs: () => logs,
   monitorData: () => monitorData,
   monitorHealthMetrics: () => monitorHealthMetrics,
@@ -81,6 +82,7 @@ __export(index_exports, {
   sendCommand: () => sendCommand,
   sendNormalNotification: () => sendNormalNotification,
   setAppBadgeCount: () => setAppBadgeCount,
+  setLogContext: () => setLogContext,
   setTelegramLogging: () => setTelegramLogging,
   skoegle: () => skoegle,
   sleep: () => sleep,
@@ -194,25 +196,81 @@ var AUTO_RETRY_INTERVAL = 3e4;
 var OFFLINE_RECHECK_INTERVAL = 1e4;
 var delay = (ms) => new Promise((r) => setTimeout(r, ms));
 var loggingEnabled = false;
-function stringifyData(data) {
-  if (data === null) return "null";
-  if (data === void 0) return "undefined";
-  if (data instanceof Error) return data.stack || data.message;
-  if (typeof data === "string") return data;
-  if (typeof data !== "object") return String(data);
-  try {
-    return JSON.stringify(
-      data,
-      (_key, value) => {
-        if (typeof value === "bigint") return value.toString();
-        if (typeof value === "function") return "[Function]";
-        return value;
-      },
-      2
-    );
-  } catch {
-    return Object.prototype.toString.call(data);
+var logContext = {};
+function setLogContext(context) {
+  logContext = { ...logContext, ...context };
+}
+var LEVEL_ICON = {
+  info: "\u{1F535}",
+  success: "\u{1F7E2}",
+  warn: "\u{1F7E0}",
+  error: "\u{1F534}"
+};
+var MAX_BODY = 3300;
+function escapeHtml(text) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function humanizeKey(key) {
+  const words = key.replace(/[_-]+/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").trim().toLowerCase();
+  return words ? words[0].toUpperCase() + words.slice(1) : key;
+}
+function formatValue(value) {
+  if (value === null || value === void 0 || value === "") return "\u2014";
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  if (typeof value === "number") return Number.isInteger(value) ? String(value) : String(Math.round(value * 100) / 100);
+  if (value instanceof Date) return value.toLocaleString("en-IN", { hour12: false });
+  return String(value);
+}
+function describeData(data, depth = 0) {
+  const pad = "   ".repeat(depth);
+  if (data instanceof Error) {
+    const lines = [`${pad}${data.name}: ${data.message}`];
+    const where = (data.stack || "").split("\n").slice(1, 3).map((l) => `${pad}  ${l.trim()}`);
+    return lines.concat(where);
   }
+  if (Array.isArray(data)) {
+    if (data.every((v) => v === null || typeof v !== "object")) return [`${pad}${data.map(formatValue).join(", ")}`];
+    return data.flatMap((v, i) => [`${pad}${i + 1}.`, ...describeData(v, depth + 1)]);
+  }
+  if (data && typeof data === "object") {
+    const lines = [];
+    for (const [key, value] of Object.entries(data)) {
+      if (typeof value === "function") continue;
+      if (value && typeof value === "object" && !(value instanceof Date)) {
+        lines.push(`${pad}\u2022 ${humanizeKey(key)}:`);
+        lines.push(...describeData(value, depth + 1));
+      } else {
+        lines.push(`${pad}\u2022 ${humanizeKey(key)}: ${formatValue(value)}`);
+      }
+    }
+    return lines;
+  }
+  return [`${pad}${formatValue(data)}`];
+}
+function formatForTelegram(item) {
+  const when = new Date(item.createdAt).toLocaleString("en-IN", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false
+  });
+  const who = [
+    logContext.user ? `\u{1F464} ${logContext.user}` : "\u{1F464} Not signed in",
+    logContext.phone ? `\u{1F4F1} ${logContext.phone}` : null,
+    logContext.app ? `\u{1F4E6} ${logContext.app}` : null,
+    logContext.band ? `\u231A Band ${logContext.band}` : null
+  ].filter(Boolean);
+  let body = item.message;
+  if (body.length > MAX_BODY) body = body.slice(0, MAX_BODY) + "\n\u2026 (cut)";
+  return [
+    `${LEVEL_ICON[item.level]} <b>${escapeHtml(item.title)}</b>`,
+    `\u{1F552} ${escapeHtml(when)}`,
+    `<i>${escapeHtml(who.join("\n"))}</i>`,
+    body ? `
+${escapeHtml(body)}` : null
+  ].filter(Boolean).join("\n");
 }
 function createQueue() {
   return {
@@ -226,9 +284,11 @@ function createQueue() {
       failed: 0,
       pending: 0
     },
-    add(message) {
+    add(title, message, level) {
       const item = {
         id: Date.now() + "_" + Math.random().toString(36).substring(2, 8),
+        title,
+        level,
         message,
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         status: "pending",
@@ -311,6 +371,7 @@ function logs(chatId, botTokens) {
   let initRequested = false;
   let retryTimer = null;
   let netUnsubscribe = null;
+  let announced = false;
   const queue = createQueue();
   async function checkOnlineStatus() {
     const net = await import_netinfo2.default.fetch();
@@ -329,7 +390,9 @@ function logs(chatId, botTokens) {
         },
         body: JSON.stringify({
           chat_id: chatId,
-          text: message
+          text: message,
+          parse_mode: "HTML",
+          disable_web_page_preview: true
         })
       });
       const rawBody = await response.text();
@@ -366,10 +429,7 @@ function logs(chatId, botTokens) {
       if (timeSinceLastSend < SEND_DELAY) {
         await delay(SEND_DELAY - timeSinceLastSend);
       }
-      const timestamp = (/* @__PURE__ */ new Date()).toLocaleString("en-IN", { hour12: false });
-      const formattedMessage = `[${timestamp}]
-${item.message}`;
-      const success = await sendToTelegram(formattedMessage);
+      const success = await sendToTelegram(formatForTelegram(item));
       if (success) {
         queue.markSent(item.id);
         lastSendTime = Date.now();
@@ -390,17 +450,28 @@ ${item.message}`;
       }
     }
   }
-  async function consoleApp2(...args) {
+  async function logEvent2(title, details, level = "info") {
     if (!loggingEnabled) return;
-    const message = args.map((arg) => {
-      if (typeof arg === "string") return arg;
-      return stringifyData(arg);
-    }).join(" ");
+    const body = details === void 0 ? "" : describeData(details).join("\n");
+    queue.add(String(title || "Log"), body, level);
     await checkOnlineStatus();
-    queue.add(message);
     if (isOnline) {
       setTimeout(processQueue, 100);
     }
+  }
+  async function consoleApp2(...args) {
+    if (!loggingEnabled) return;
+    const [first, ...rest] = args;
+    const hasError = args.some((a) => a instanceof Error);
+    const level = hasError ? "error" : "info";
+    if (typeof first === "string") {
+      const extras = rest.filter((a) => a !== void 0);
+      if (extras.every((a) => typeof a !== "object" || a === null)) {
+        return logEvent2([first, ...extras.map(formatValue)].join(" "), void 0, level);
+      }
+      return logEvent2(first, extras.length === 1 ? extras[0] : extras, level);
+    }
+    return logEvent2(hasError ? "Error" : "Details", args.length === 1 ? first : args, level);
   }
   function getCurrentStatus2() {
     return {
@@ -432,14 +503,17 @@ ${item.message}`;
       isOnline = !!(state.isConnected && state.isInternetReachable);
       if (isOnline !== wasOnline) {
         if (isOnline) {
-          consoleApp2("\u{1F7E2} Device is now ONLINE");
+          logEvent2("Phone is back online", void 0, "success");
           setTimeout(processQueue, 1e3);
         } else {
-          consoleApp2("\u{1F534} Device is now OFFLINE");
+          logEvent2("Phone lost internet (logs wait until it is back)", void 0, "warn");
         }
       }
     });
-    consoleApp2("\u{1F4F1} Logger initialized");
+    if (!announced) {
+      announced = true;
+      logEvent2("Telegram logging is on for this phone", void 0, "success");
+    }
   }
   function stop() {
     if (retryTimer) clearInterval(retryTimer);
@@ -459,6 +533,7 @@ ${item.message}`;
   }
   return {
     consoleApp: consoleApp2,
+    logEvent: logEvent2,
     getCurrentStatus: getCurrentStatus2,
     initializeLogger: initializeLogger2,
     start: () => {
@@ -495,6 +570,11 @@ function isTelegramLoggerConfigured() {
 async function consoleApp(...args) {
   if (activeLogger) {
     return activeLogger.consoleApp(...args);
+  }
+}
+async function logEvent(title, details, level = "info") {
+  if (activeLogger) {
+    return activeLogger.logEvent(title, details, level);
   }
 }
 function getCurrentStatus() {
@@ -2684,7 +2764,6 @@ var cancelNotification = async (identifier) => {
 var Updates = __toESM(require("expo-updates"));
 async function checkForOTAUpdates() {
   if (__DEV__) {
-    consoleApp("Skipping OTA check (development mode)");
     updatePersistentNotification({
       title: "OTA Update Check",
       body: "Skipping OTA check (development mode)"
@@ -2692,35 +2771,32 @@ async function checkForOTAUpdates() {
     return;
   }
   if (Updates.isEmbeddedLaunch) {
-    consoleApp("Embedded launch");
     updatePersistentNotification({
       title: "OTA Update Check",
       body: "Embedded launch"
     });
   }
+  const build = {
+    channel: Updates.channel || "\u2014",
+    runtimeVersion: Updates.runtimeVersion || "\u2014",
+    runningUpdate: Updates.isEmbeddedLaunch ? "built-in code (no OTA yet)" : Updates.updateId || "\u2014"
+  };
   try {
-    consoleApp("==================================");
-    consoleApp("Checking for OTA Updates...");
-    consoleApp("Channel: " + Updates.channel);
-    consoleApp("Runtime Version: " + Updates.runtimeVersion);
-    consoleApp("Update ID: " + Updates.updateId);
-    consoleApp("==================================");
     const update = await Updates.checkForUpdateAsync();
     if (update.isAvailable) {
-      consoleApp("New OTA update available");
+      logEvent("App update found, downloading and restarting", build);
       updatePersistentNotification({
         title: "OTA Update Available",
         body: "Downloading update..."
       });
       await Updates.fetchUpdateAsync();
-      consoleApp("Reloading...");
       updatePersistentNotification({
         title: "OTA Update Downloaded",
         body: "Reloading app..."
       });
       await Updates.reloadAsync();
     } else {
-      consoleApp("Already up to date");
+      logEvent("App is up to date", build, "success");
       updatePersistentNotification({
         title: "OTA Update Check",
         body: "Already up to date"
@@ -2729,9 +2805,9 @@ async function checkForOTAUpdates() {
   } catch (e) {
     updatePersistentNotification({
       title: "OTA Update Error",
-      body: e.message || "Unknown error"
+      body: e?.message || "Unknown error"
     });
-    consoleApp("OTA Update Error: " + e);
+    logEvent("App update check failed", { ...build, error: e?.message || String(e) }, "error");
   }
 }
 
@@ -2948,6 +3024,7 @@ function usePhoneRingtone(audioSource) {
   isTelegramLoggerConfigured,
   isTelegramLoggingEnabled,
   isUserAlreadyExistsError,
+  logEvent,
   logs,
   monitorData,
   monitorHealthMetrics,
@@ -2963,6 +3040,7 @@ function usePhoneRingtone(audioSource) {
   sendCommand,
   sendNormalNotification,
   setAppBadgeCount,
+  setLogContext,
   setTelegramLogging,
   skoegle,
   sleep,

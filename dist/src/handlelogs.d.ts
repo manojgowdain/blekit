@@ -1,6 +1,18 @@
 export { default as getDeviceInfo } from './info.js';
 import '@react-native-community/netinfo';
 
+type LogLevel = "info" | "success" | "warn" | "error";
+/** Who and where a log comes from; shown at the top of every message. */
+interface LogContext {
+    /** App name and version, e.g. "Halo Band 1.9.0". */
+    app?: string;
+    /** Signed-in user, e.g. "Manoj (manoj@example.com)". */
+    user?: string;
+    /** Phone, e.g. "Samsung SM-S918B · Android 14". */
+    phone?: string;
+    /** Paired band id. */
+    band?: string;
+}
 interface LoggerStatus {
     isOnline: boolean;
     status: "online" | "offline";
@@ -20,12 +32,20 @@ interface LoggerInstance {
     /** Stops sending and drops queued messages. */
     stop: () => void;
     consoleApp: (...args: any[]) => Promise<void>;
+    /** Sends one readable message: a title and optional details object. */
+    logEvent: (title: string, details?: any, level?: LogLevel) => Promise<void>;
     getCurrentStatus: () => LoggerStatus;
     initializeLogger: () => {
         consoleApp: (...args: any[]) => Promise<void>;
         getCurrentStatus: () => LoggerStatus;
     };
 }
+/**
+ * Sets who and where logs come from (user, phone, app version, band). Every
+ * Telegram message starts with this, so a message can be traced to a phone.
+ * Fields are merged; pass undefined to clear one.
+ */
+declare function setLogContext(context: LogContext): void;
 /**
  * Creates a Telegram logger instance. Prefer `configureLogger`, which also
  * routes the package-level `consoleApp` (used inside blekit) to this logger.
@@ -53,10 +73,15 @@ declare function isTelegramLoggingEnabled(): boolean;
 /** Whether a Telegram chat and bot token were configured in this build. */
 declare function isTelegramLoggerConfigured(): boolean;
 declare function consoleApp(...args: any[]): Promise<void>;
+/**
+ * Sends one readable Telegram message (only while Telegram logging is on).
+ * @example logEvent("Band connected", { band: id, battery: "78%" }, "success")
+ */
+declare function logEvent(title: string, details?: any, level?: LogLevel): Promise<void>;
 declare function getCurrentStatus(): LoggerStatus;
 declare function initializeLogger(): {
     consoleApp: (...args: any[]) => Promise<void>;
     getCurrentStatus: () => LoggerStatus;
 };
 
-export { type LoggerInstance, type LoggerStatus, configureLogger, consoleApp, getCurrentStatus, initializeLogger, isTelegramLoggerConfigured, isTelegramLoggingEnabled, logs, setTelegramLogging };
+export { type LogContext, type LogLevel, type LoggerInstance, type LoggerStatus, configureLogger, consoleApp, getCurrentStatus, initializeLogger, isTelegramLoggerConfigured, isTelegramLoggingEnabled, logEvent, logs, setLogContext, setTelegramLogging };

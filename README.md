@@ -101,6 +101,32 @@ bot.initializeLogger(); // watches connectivity and retries failed sends
 consoleApp('Hello', { any: 'data' });
 ```
 
+### Readable Telegram messages
+
+Every message starts with who and where it came from, then readable
+"Key: value" lines instead of JSON:
+
+```text
+🟢 Band connected
+🕒 15 Dec, 17:42:04
+👤 Manoj (manoj@example.com)
+📱 Samsung SM-S918B · Android 14
+📦 Halo Band 1.9.0
+⌚ Band 17:9A:30:13:BD:BF
+
+• Battery: 78%
+```
+
+```ts
+import { setLogContext, logEvent } from "blekit";
+
+setLogContext({ app: "Halo Band 1.9.0", user: "Manoj (manoj@example.com)",
+  phone: "Samsung SM-S918B · Android 14", band: "17:9A:30:13:BD:BF" });
+logEvent("Band connected", { battery: "78%" }, "success"); // info | success | warn | error
+```
+
+`consoleApp("Title", data)` still works: the first string becomes the title.
+
 ### Turning Telegram logging on and off
 
 Telegram logging is **off by default**. `consoleApp` is the Telegram channel

@@ -1,4 +1,4 @@
-export { LoggerInstance, LoggerStatus, configureLogger, consoleApp, getCurrentStatus, initializeLogger, isTelegramLoggerConfigured, isTelegramLoggingEnabled, logs, setTelegramLogging } from './src/handlelogs.mjs';
+export { LogContext, LogLevel, LoggerInstance, LoggerStatus, configureLogger, consoleApp, getCurrentStatus, initializeLogger, isTelegramLoggerConfigured, isTelegramLoggingEnabled, logEvent, logs, setLogContext, setTelegramLogging } from './src/handlelogs.mjs';
 export { AuthConfig, AuthResult, AuthStorage, DeviceInfo, LoginSession, SignUpResult, UpdateUserAttributes, auth, configureAuth, getAuthClient, getAuthErrorMessage, isNetworkError, isUserAlreadyExistsError, normalizeEmail } from './src/auth.mjs';
 export { ChatResult, HaloConfig, HaloHistoryMessage, HaloLimits, askHalo, configureHalo, getHaloUsage, isHaloRateLimited } from './src/halo.mjs';
 export { SkoegleConfig, SkoegleUser, configureSkoegle, isSkoegleCancelled, skoegle } from './src/skoegle.mjs';

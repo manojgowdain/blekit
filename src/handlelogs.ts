@@ -10,9 +10,25 @@ const MAX_QUEUE_SIZE = 100;
 const AUTO_RETRY_INTERVAL = 30000; // 30 seconds
 const OFFLINE_RECHECK_INTERVAL = 10000; // 10 seconds
 
+export type LogLevel = "info" | "success" | "warn" | "error";
+
+/** Who and where a log comes from; shown at the top of every message. */
+export interface LogContext {
+  /** App name and version, e.g. "Halo Band 1.9.0". */
+  app?: string;
+  /** Signed-in user, e.g. "Manoj (manoj@example.com)". */
+  user?: string;
+  /** Phone, e.g. "Samsung SM-S918B · Android 14". */
+  phone?: string;
+  /** Paired band id. */
+  band?: string;
+}
+
 interface QueueItem {
   id: string;
   message: string;
+  title: string;
+  level: LogLevel;
   timestamp: string;
   status: "pending" | "sent" | "failed";
   attempts: number;
@@ -41,6 +57,8 @@ export interface LoggerInstance {
   /** Stops sending and drops queued messages. */
   stop: () => void;
   consoleApp: (...args: any[]) => Promise<void>;
+  /** Sends one readable message: a title and optional details object. */
+  logEvent: (title: string, details?: any, level?: LogLevel) => Promise<void>;
   getCurrentStatus: () => LoggerStatus;
   initializeLogger: () => {
     consoleApp: (...args: any[]) => Promise<void>;
@@ -60,26 +78,104 @@ const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // console.log for logs that should appear in the terminal.
 let loggingEnabled = false;
 
-function stringifyData(data: any): string {
-  if (data === null) return "null";
-  if (data === undefined) return "undefined";
-  if (data instanceof Error) return data.stack || data.message;
-  if (typeof data === "string") return data;
-  if (typeof data !== "object") return String(data);
+let logContext: LogContext = {};
 
-  try {
-    return JSON.stringify(
-      data,
-      (_key, value) => {
-        if (typeof value === "bigint") return value.toString();
-        if (typeof value === "function") return "[Function]";
-        return value;
-      },
-      2
-    );
-  } catch {
-    return Object.prototype.toString.call(data);
+/**
+ * Sets who and where logs come from (user, phone, app version, band). Every
+ * Telegram message starts with this, so a message can be traced to a phone.
+ * Fields are merged; pass undefined to clear one.
+ */
+export function setLogContext(context: LogContext): void {
+  logContext = { ...logContext, ...context };
+}
+
+const LEVEL_ICON: Record<LogLevel, string> = {
+  info: "🔵",
+  success: "🟢",
+  warn: "🟠",
+  error: "🔴",
+};
+
+const MAX_BODY = 3300; // Telegram allows 4096 characters per message
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** "heartRate" -> "Heart rate", "spo2" -> "Spo2", "user_id" -> "User id". */
+function humanizeKey(key: string): string {
+  const words = key
+    .replace(/[_-]+/g, " ")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .trim()
+    .toLowerCase();
+  return words ? words[0].toUpperCase() + words.slice(1) : key;
+}
+
+function formatValue(value: any): string {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  if (typeof value === "number") return Number.isInteger(value) ? String(value) : String(Math.round(value * 100) / 100);
+  if (value instanceof Date) return value.toLocaleString("en-IN", { hour12: false });
+  return String(value);
+}
+
+/** Plain "Key: value" lines (nested objects indented) instead of JSON. */
+function describeData(data: any, depth = 0): string[] {
+  const pad = "   ".repeat(depth);
+  if (data instanceof Error) {
+    const lines = [`${pad}${data.name}: ${data.message}`];
+    const where = (data.stack || "").split("\n").slice(1, 3).map((l) => `${pad}  ${l.trim()}`);
+    return lines.concat(where);
   }
+  if (Array.isArray(data)) {
+    if (data.every((v) => v === null || typeof v !== "object")) return [`${pad}${data.map(formatValue).join(", ")}`];
+    return data.flatMap((v, i) => [`${pad}${i + 1}.`, ...describeData(v, depth + 1)]);
+  }
+  if (data && typeof data === "object") {
+    const lines: string[] = [];
+    for (const [key, value] of Object.entries(data)) {
+      if (typeof value === "function") continue;
+      if (value && typeof value === "object" && !(value instanceof Date)) {
+        lines.push(`${pad}• ${humanizeKey(key)}:`);
+        lines.push(...describeData(value, depth + 1));
+      } else {
+        lines.push(`${pad}• ${humanizeKey(key)}: ${formatValue(value)}`);
+      }
+    }
+    return lines;
+  }
+  return [`${pad}${formatValue(data)}`];
+}
+
+function formatForTelegram(item: QueueItem): string {
+  const when = new Date(item.createdAt).toLocaleString("en-IN", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+
+  const who = [
+    logContext.user ? `👤 ${logContext.user}` : "👤 Not signed in",
+    logContext.phone ? `📱 ${logContext.phone}` : null,
+    logContext.app ? `📦 ${logContext.app}` : null,
+    logContext.band ? `⌚ Band ${logContext.band}` : null,
+  ].filter(Boolean) as string[];
+
+  let body = item.message;
+  if (body.length > MAX_BODY) body = body.slice(0, MAX_BODY) + "\n… (cut)";
+
+  return [
+    `${LEVEL_ICON[item.level]} <b>${escapeHtml(item.title)}</b>`,
+    `🕒 ${escapeHtml(when)}`,
+    `<i>${escapeHtml(who.join("\n"))}</i>`,
+    body ? `\n${escapeHtml(body)}` : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 function createQueue() {
@@ -95,9 +191,11 @@ function createQueue() {
       pending: 0,
     },
 
-    add(message: string): QueueItem {
+    add(title: string, message: string, level: LogLevel): QueueItem {
       const item: QueueItem = {
         id: Date.now() + "_" + Math.random().toString(36).substring(2, 8),
+        title,
+        level,
         message,
         timestamp: new Date().toISOString(),
         status: "pending",
@@ -207,6 +305,7 @@ export function logs(chatId: string, botTokens: string[]): LoggerInstance {
   let initRequested = false;
   let retryTimer: ReturnType<typeof setInterval> | null = null;
   let netUnsubscribe: (() => void) | null = null;
+  let announced = false;
 
   const queue = createQueue();
 
@@ -231,6 +330,8 @@ export function logs(chatId: string, botTokens: string[]): LoggerInstance {
         body: JSON.stringify({
           chat_id: chatId,
           text: message,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
         }),
       });
 
@@ -280,10 +381,7 @@ export function logs(chatId: string, botTokens: string[]): LoggerInstance {
         await delay(SEND_DELAY - timeSinceLastSend);
       }
 
-      const timestamp = new Date().toLocaleString("en-IN", { hour12: false });
-      const formattedMessage = `[${timestamp}]\n${item.message}`;
-
-      const success = await sendToTelegram(formattedMessage);
+      const success = await sendToTelegram(formatForTelegram(item));
 
       if (success) {
         queue.markSent(item.id);
@@ -306,23 +404,38 @@ export function logs(chatId: string, botTokens: string[]): LoggerInstance {
     }
   }
 
-  async function consoleApp(...args: any[]): Promise<void> {
+  async function logEvent(title: string, details?: any, level: LogLevel = "info"): Promise<void> {
     if (!loggingEnabled) return;
 
-    const message = args
-      .map((arg: any) => {
-        if (typeof arg === "string") return arg;
-        return stringifyData(arg);
-      })
-      .join(" ");
+    const body = details === undefined ? "" : describeData(details).join("\n");
+    queue.add(String(title || "Log"), body, level);
 
     await checkOnlineStatus();
-
-    queue.add(message);
-
     if (isOnline) {
       setTimeout(processQueue, 100);
     }
+  }
+
+  /**
+   * Older call style: consoleApp("Title", data...) or consoleApp(data). The
+   * first string becomes the title, the rest is shown as readable details.
+   */
+  async function consoleApp(...args: any[]): Promise<void> {
+    if (!loggingEnabled) return;
+
+    const [first, ...rest] = args;
+    const hasError = args.some((a) => a instanceof Error);
+    const level: LogLevel = hasError ? "error" : "info";
+
+    if (typeof first === "string") {
+      const extras = rest.filter((a) => a !== undefined);
+      // Plain strings after the title stay on the title line.
+      if (extras.every((a) => typeof a !== "object" || a === null)) {
+        return logEvent([first, ...extras.map(formatValue)].join(" "), undefined, level);
+      }
+      return logEvent(first, extras.length === 1 ? extras[0] : extras, level);
+    }
+    return logEvent(hasError ? "Error" : "Details", args.length === 1 ? first : args, level);
   }
 
   function getCurrentStatus(): LoggerStatus {
@@ -360,15 +473,18 @@ export function logs(chatId: string, botTokens: string[]): LoggerInstance {
 
       if (isOnline !== wasOnline) {
         if (isOnline) {
-          consoleApp("🟢 Device is now ONLINE");
+          logEvent("Phone is back online", undefined, "success");
           setTimeout(processQueue, 1000);
         } else {
-          consoleApp("🔴 Device is now OFFLINE");
+          logEvent("Phone lost internet (logs wait until it is back)", undefined, "warn");
         }
       }
     });
 
-    consoleApp("📱 Logger initialized");
+    if (!announced) {
+      announced = true;
+      logEvent("Telegram logging is on for this phone", undefined, "success");
+    }
   }
 
   function stop() {
@@ -394,6 +510,7 @@ export function logs(chatId: string, botTokens: string[]): LoggerInstance {
 
   return {
     consoleApp,
+    logEvent,
     getCurrentStatus,
     initializeLogger,
     start: () => {
@@ -456,6 +573,16 @@ export function isTelegramLoggerConfigured(): boolean {
 export async function consoleApp(...args: any[]): Promise<void> {
   if (activeLogger) {
     return activeLogger.consoleApp(...args);
+  }
+}
+
+/**
+ * Sends one readable Telegram message (only while Telegram logging is on).
+ * @example logEvent("Band connected", { band: id, battery: "78%" }, "success")
+ */
+export async function logEvent(title: string, details?: any, level: LogLevel = "info"): Promise<void> {
+  if (activeLogger) {
+    return activeLogger.logEvent(title, details, level);
   }
 }
 
