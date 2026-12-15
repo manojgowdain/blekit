@@ -1,6 +1,12 @@
 import * as react_native from 'react-native';
 import * as Notifications from 'expo-notifications';
 
+/** Android notification channels. "default" is kept for older callers. */
+declare const NOTIFICATION_CHANNELS: {
+    alerts: string;
+    general: string;
+    default: string;
+};
 /**
  * Configure notification channel (Android)
  */
@@ -60,11 +66,13 @@ declare const subscribeToNotificationTaps: (listener: any) => Notifications.Even
 /**
  * Send Local Notification
  */
-declare const sendNormalNotification: (title: any, body: any, data?: {}) => Promise<void>;
-/**
- * Update Foreground Notification
- */
+declare const sendNormalNotification: (title: any, body: any, data?: {}, options?: {
+    channelId?: string;
+    sound?: boolean;
+}) => Promise<void>;
 declare const updatePersistentNotification: (options?: any) => Promise<void>;
+/** The red number on the app icon (iOS, and Android launchers that show it). */
+declare const setAppBadgeCount: (count: number) => Promise<void>;
 /**
  * Cancel all notifications
  */
@@ -74,4 +82,4 @@ declare const cancelAllNotifications: () => Promise<void>;
  */
 declare const cancelNotification: (identifier: any) => Promise<void>;
 
-export { backgroundServiceOptions, cancelAllNotifications, cancelNotification, configureNotifications, getLastNotificationResponse, isBackgroundServiceRunning, requestNotificationPermission, sendNormalNotification, sleep, startBackgroundService, stopBackgroundService, subscribeToBackgroundBle, subscribeToBackgroundTicks, subscribeToNotificationTaps, updatePersistentNotification, veryIntensiveTask };
+export { NOTIFICATION_CHANNELS, backgroundServiceOptions, cancelAllNotifications, cancelNotification, configureNotifications, getLastNotificationResponse, isBackgroundServiceRunning, requestNotificationPermission, sendNormalNotification, setAppBadgeCount, sleep, startBackgroundService, stopBackgroundService, subscribeToBackgroundBle, subscribeToBackgroundTicks, subscribeToNotificationTaps, updatePersistentNotification, veryIntensiveTask };

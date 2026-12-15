@@ -1098,12 +1098,17 @@ var BLEService_default = new BLEService();
 // src/bgn.ts
 var DEFAULT_LINKING_URI = "haloband://";
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false
-  })
+  handleNotification: async (notification) => {
+    const data = notification?.request?.content?.data || {};
+    const foreground = import_react_native2.AppState.currentState === "active";
+    const show = !foreground || data.showInForeground === true;
+    return {
+      shouldShowBanner: show,
+      shouldShowList: show,
+      shouldPlaySound: show,
+      shouldSetBadge: true
+    };
+  }
 });
 var backgroundServiceOptions = {
   taskName: "MBService",
@@ -1120,17 +1125,31 @@ var backgroundServiceOptions = {
     delay: 2e3
   }
 };
-var updatePersistentNotification = async (options = {}) => {
+var STATUS_MIN_INTERVAL_MS = 30 * 1e3;
+var APP_STATUS_HOLD_MS = 2 * 60 * 1e3;
+var lastStatus = { title: "", desc: "", at: 0 };
+var lastAppStatusAt = 0;
+async function writeStatus(title, desc, force = false) {
+  if (!import_react_native_background_actions.default.isRunning()) return;
+  if (title === lastStatus.title && desc === lastStatus.desc) return;
+  const now = Date.now();
+  if (!force && title === lastStatus.title && now - lastStatus.at < STATUS_MIN_INTERVAL_MS) {
+    return;
+  }
+  lastStatus = { title, desc, at: now };
   try {
-    if (!import_react_native_background_actions.default.isRunning()) return;
-    await import_react_native_background_actions.default.updateNotification({
-      taskTitle: options.title || backgroundServiceOptions.taskTitle,
-      taskDesc: options.body || options.desc || options.message || backgroundServiceOptions.taskDesc
-    });
-    console.log("Persistent notification updated");
+    await import_react_native_background_actions.default.updateNotification({ taskTitle: title, taskDesc: desc });
   } catch (e) {
     console.log("Failed to update persistent notification:", e);
   }
+}
+var updatePersistentNotification = async (options = {}) => {
+  lastAppStatusAt = Date.now();
+  await writeStatus(
+    options.title || backgroundServiceOptions.taskTitle,
+    options.body || options.desc || options.message || backgroundServiceOptions.taskDesc,
+    options.force === true
+  );
 };
 
 // src/update.ts

@@ -21,7 +21,7 @@ async function consoleApp(...args) {
 }
 
 // src/bgn.ts
-import { DeviceEventEmitter, Platform as Platform2 } from "react-native";
+import { AppState, DeviceEventEmitter, Platform as Platform2 } from "react-native";
 import BackgroundService from "react-native-background-actions";
 import * as Notifications from "expo-notifications";
 
@@ -1065,12 +1065,17 @@ var BLEService_default = new BLEService();
 // src/bgn.ts
 var DEFAULT_LINKING_URI = "haloband://";
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false
-  })
+  handleNotification: async (notification) => {
+    const data = notification?.request?.content?.data || {};
+    const foreground = AppState.currentState === "active";
+    const show = !foreground || data.showInForeground === true;
+    return {
+      shouldShowBanner: show,
+      shouldShowList: show,
+      shouldPlaySound: show,
+      shouldSetBadge: true
+    };
+  }
 });
 var backgroundServiceOptions = {
   taskName: "MBService",
@@ -1087,17 +1092,31 @@ var backgroundServiceOptions = {
     delay: 2e3
   }
 };
-var updatePersistentNotification = async (options = {}) => {
+var STATUS_MIN_INTERVAL_MS = 30 * 1e3;
+var APP_STATUS_HOLD_MS = 2 * 60 * 1e3;
+var lastStatus = { title: "", desc: "", at: 0 };
+var lastAppStatusAt = 0;
+async function writeStatus(title, desc, force = false) {
+  if (!BackgroundService.isRunning()) return;
+  if (title === lastStatus.title && desc === lastStatus.desc) return;
+  const now = Date.now();
+  if (!force && title === lastStatus.title && now - lastStatus.at < STATUS_MIN_INTERVAL_MS) {
+    return;
+  }
+  lastStatus = { title, desc, at: now };
   try {
-    if (!BackgroundService.isRunning()) return;
-    await BackgroundService.updateNotification({
-      taskTitle: options.title || backgroundServiceOptions.taskTitle,
-      taskDesc: options.body || options.desc || options.message || backgroundServiceOptions.taskDesc
-    });
-    console.log("Persistent notification updated");
+    await BackgroundService.updateNotification({ taskTitle: title, taskDesc: desc });
   } catch (e) {
     console.log("Failed to update persistent notification:", e);
   }
+}
+var updatePersistentNotification = async (options = {}) => {
+  lastAppStatusAt = Date.now();
+  await writeStatus(
+    options.title || backgroundServiceOptions.taskTitle,
+    options.body || options.desc || options.message || backgroundServiceOptions.taskDesc,
+    options.force === true
+  );
 };
 
 // src/update.ts

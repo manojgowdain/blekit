@@ -29,6 +29,7 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 // index.ts
 var index_exports = {};
 __export(index_exports, {
+  NOTIFICATION_CHANNELS: () => NOTIFICATION_CHANNELS,
   askHalo: () => askHalo,
   auth: () => auth,
   autoConnect: () => autoConnect,
@@ -77,6 +78,7 @@ __export(index_exports, {
   scanDevices: () => scanDevices,
   sendCommand: () => sendCommand,
   sendNormalNotification: () => sendNormalNotification,
+  setAppBadgeCount: () => setAppBadgeCount,
   skoegle: () => skoegle,
   sleep: () => sleep,
   startBackgroundService: () => startBackgroundService,
@@ -2184,15 +2186,42 @@ var BACKGROUND_BLE_EVENT = "haloband-background-ble";
 var DEFAULT_LINKING_URI = "haloband://";
 var backgroundReconnectPromise = null;
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false
-  })
+  handleNotification: async (notification) => {
+    const data = notification?.request?.content?.data || {};
+    const foreground = import_react_native3.AppState.currentState === "active";
+    const show = !foreground || data.showInForeground === true;
+    return {
+      shouldShowBanner: show,
+      shouldShowList: show,
+      shouldPlaySound: show,
+      shouldSetBadge: true
+    };
+  }
 });
+var NOTIFICATION_CHANNELS = {
+  alerts: "alerts",
+  general: "general",
+  default: "default"
+};
 var configureNotifications = async () => {
   if (import_react_native3.Platform.OS !== "android") return;
+  await Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.alerts, {
+    name: "Health & band alerts",
+    description: "Health alerts, band disconnected, low battery and Find my Band.",
+    importance: Notifications.AndroidImportance.HIGH,
+    vibrationPattern: [0, 250, 250, 250],
+    enableVibrate: true,
+    lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+    showBadge: true,
+    enableLights: true
+  });
+  await Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.general, {
+    name: "General",
+    description: "Account and other notices.",
+    importance: Notifications.AndroidImportance.DEFAULT,
+    lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
+    showBadge: true
+  });
   await Notifications.setNotificationChannelAsync("default", {
     name: "Default",
     importance: Notifications.AndroidImportance.HIGH,
@@ -2362,13 +2391,11 @@ var veryIntensiveTask = async (taskDataArguments = {}) => {
         });
       }
     }
-    try {
-      await import_react_native_background_actions.default.updateNotification({
-        taskTitle: backgroundServiceOptions.taskTitle,
-        taskDesc: bleConnected ? `BLE connected ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}` : `BLE reconnecting ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}`
-      });
-    } catch (e) {
-      console.log("Notification update error:", e);
+    if (!appStatusActive()) {
+      await writeStatus(
+        backgroundServiceOptions.taskTitle,
+        bleConnected ? "Connected to your band" : "Reconnecting to your band\u2026"
+      );
     }
     import_react_native3.DeviceEventEmitter.emit(BACKGROUND_TICK_EVENT, {
       counter,
@@ -2438,7 +2465,7 @@ var getLastNotificationResponse = () => {
 var subscribeToNotificationTaps = (listener) => {
   return Notifications.addNotificationResponseReceivedListener(listener);
 };
-var sendNormalNotification = async (title, body, data = {}) => {
+var sendNormalNotification = async (title, body, data = {}, options = {}) => {
   try {
     await configureNotifications();
     await Notifications.scheduleNotificationAsync({
@@ -2449,27 +2476,49 @@ var sendNormalNotification = async (title, body, data = {}) => {
           url: DEFAULT_LINKING_URI,
           ...data
         },
-        ...import_react_native3.Platform.OS === "android" ? {
-          channelId: "default"
-        } : {}
+        sound: options.sound === false ? void 0 : "default"
       },
-      trigger: null
+      trigger: import_react_native3.Platform.OS === "android" ? { channelId: options.channelId || NOTIFICATION_CHANNELS.default } : null
     });
     console.log("Local Notification Sent");
   } catch (e) {
     console.log("Failed to send normal notification:", e);
   }
 };
-var updatePersistentNotification = async (options = {}) => {
+var STATUS_MIN_INTERVAL_MS = 30 * 1e3;
+var APP_STATUS_HOLD_MS = 2 * 60 * 1e3;
+var lastStatus = { title: "", desc: "", at: 0 };
+var lastAppStatusAt = 0;
+function appStatusActive() {
+  return Date.now() - lastAppStatusAt < APP_STATUS_HOLD_MS;
+}
+async function writeStatus(title, desc, force = false) {
+  if (!import_react_native_background_actions.default.isRunning()) return;
+  if (title === lastStatus.title && desc === lastStatus.desc) return;
+  const now = Date.now();
+  if (!force && title === lastStatus.title && now - lastStatus.at < STATUS_MIN_INTERVAL_MS) {
+    return;
+  }
+  lastStatus = { title, desc, at: now };
   try {
-    if (!import_react_native_background_actions.default.isRunning()) return;
-    await import_react_native_background_actions.default.updateNotification({
-      taskTitle: options.title || backgroundServiceOptions.taskTitle,
-      taskDesc: options.body || options.desc || options.message || backgroundServiceOptions.taskDesc
-    });
-    console.log("Persistent notification updated");
+    await import_react_native_background_actions.default.updateNotification({ taskTitle: title, taskDesc: desc });
   } catch (e) {
     console.log("Failed to update persistent notification:", e);
+  }
+}
+var updatePersistentNotification = async (options = {}) => {
+  lastAppStatusAt = Date.now();
+  await writeStatus(
+    options.title || backgroundServiceOptions.taskTitle,
+    options.body || options.desc || options.message || backgroundServiceOptions.taskDesc,
+    options.force === true
+  );
+};
+var setAppBadgeCount = async (count) => {
+  try {
+    await Notifications.setBadgeCountAsync(Math.max(0, Math.floor(count || 0)));
+  } catch (e) {
+    console.log("Failed to set badge count:", e);
   }
 };
 var cancelAllNotifications = async () => {
@@ -2718,6 +2767,7 @@ function usePhoneRingtone(audioSource) {
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  NOTIFICATION_CHANNELS,
   askHalo,
   auth,
   autoConnect,
@@ -2766,6 +2816,7 @@ function usePhoneRingtone(audioSource) {
   scanDevices,
   sendCommand,
   sendNormalNotification,
+  setAppBadgeCount,
   skoegle,
   sleep,
   startBackgroundService,

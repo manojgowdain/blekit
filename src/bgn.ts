@@ -1,4 +1,4 @@
-import { DeviceEventEmitter, Platform } from "react-native";
+import { AppState, DeviceEventEmitter, Platform } from "react-native";
 import BackgroundService from "react-native-background-actions";
 import * as Notifications from "expo-notifications";
 import BLE from "./BLEService.js";
@@ -11,20 +11,54 @@ let backgroundReconnectPromise = null;
 /**
  * Configure how notifications are displayed
  */
+// While the app is open, notifications are not shown as system banners:
+// the app shows them in its own notification bell instead. A notification
+// can opt back in with data.showInForeground = true.
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-  }),
+  handleNotification: async (notification) => {
+    const data: any = notification?.request?.content?.data || {};
+    const foreground = AppState.currentState === "active";
+    const show = !foreground || data.showInForeground === true;
+    return {
+      shouldShowBanner: show,
+      shouldShowList: show,
+      shouldPlaySound: show,
+      shouldSetBadge: true,
+    };
+  },
 });
+
+/** Android notification channels. "default" is kept for older callers. */
+export const NOTIFICATION_CHANNELS = {
+  alerts: "alerts",
+  general: "general",
+  default: "default",
+};
 
 /**
  * Configure notification channel (Android)
  */
 export const configureNotifications = async () => {
   if (Platform.OS !== "android") return;
+
+  await Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.alerts, {
+    name: "Health & band alerts",
+    description: "Health alerts, band disconnected, low battery and Find my Band.",
+    importance: Notifications.AndroidImportance.HIGH,
+    vibrationPattern: [0, 250, 250, 250],
+    enableVibrate: true,
+    lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+    showBadge: true,
+    enableLights: true,
+  });
+
+  await Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.general, {
+    name: "General",
+    description: "Account and other notices.",
+    importance: Notifications.AndroidImportance.DEFAULT,
+    lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
+    showBadge: true,
+  });
 
   await Notifications.setNotificationChannelAsync("default", {
     name: "Default",
@@ -248,15 +282,13 @@ export const veryIntensiveTask = async (taskDataArguments: any = {}) => {
       }
     }
 
-    try {
-      await BackgroundService.updateNotification({
-        taskTitle: backgroundServiceOptions.taskTitle,
-        taskDesc: bleConnected
-          ? `BLE connected ${new Date().toLocaleTimeString()}`
-          : `BLE reconnecting ${new Date().toLocaleTimeString()}`,
-      });
-    } catch (e) {
-      console.log("Notification update error:", e);
+    // Only the connection state; the app adds details with
+    // updatePersistentNotification. Unchanged text is not rewritten.
+    if (!appStatusActive()) {
+      await writeStatus(
+        backgroundServiceOptions.taskTitle,
+        bleConnected ? "Connected to your band" : "Reconnecting to your band…"
+      );
     }
 
     DeviceEventEmitter.emit(BACKGROUND_TICK_EVENT, {
@@ -365,7 +397,8 @@ export const subscribeToNotificationTaps = (listener) => {
 export const sendNormalNotification = async (
   title,
   body,
-  data = {}
+  data = {},
+  options: { channelId?: string; sound?: boolean } = {}
 ) => {
   try {
     await configureNotifications();
@@ -378,13 +411,12 @@ export const sendNormalNotification = async (
           url: DEFAULT_LINKING_URI,
           ...data,
         },
-        ...(Platform.OS === "android"
-          ? {
-              channelId: "default",
-            }
-          : {}),
+        sound: options.sound === false ? undefined : "default",
       },
-      trigger: null,
+      trigger:
+        Platform.OS === "android"
+          ? { channelId: options.channelId || NOTIFICATION_CHANNELS.default }
+          : null,
     });
 
     console.log("Local Notification Sent");
@@ -396,25 +428,50 @@ export const sendNormalNotification = async (
 /**
  * Update Foreground Notification
  */
-export const updatePersistentNotification = async (options: any = {}) => {
+// The ongoing (foreground service) notification. Identical text is never
+// rewritten, and the same title is updated at most every 30 s, unless
+// force is set. A new title (e.g. connected -> disconnected) shows at once.
+const STATUS_MIN_INTERVAL_MS = 30 * 1000;
+const APP_STATUS_HOLD_MS = 2 * 60 * 1000;
+let lastStatus = { title: "", desc: "", at: 0 };
+let lastAppStatusAt = 0;
+
+function appStatusActive() {
+  return Date.now() - lastAppStatusAt < APP_STATUS_HOLD_MS;
+}
+
+async function writeStatus(title: string, desc: string, force = false) {
+  if (!BackgroundService.isRunning()) return;
+  if (title === lastStatus.title && desc === lastStatus.desc) return;
+
+  const now = Date.now();
+  if (!force && title === lastStatus.title && now - lastStatus.at < STATUS_MIN_INTERVAL_MS) {
+    return;
+  }
+
+  lastStatus = { title, desc, at: now };
   try {
-    if (!BackgroundService.isRunning()) return;
-
-    await BackgroundService.updateNotification({
-      taskTitle:
-        options.title ||
-        backgroundServiceOptions.taskTitle,
-
-      taskDesc:
-        options.body ||
-        options.desc ||
-        options.message ||
-        backgroundServiceOptions.taskDesc,
-    });
-
-    console.log("Persistent notification updated");
+    await BackgroundService.updateNotification({ taskTitle: title, taskDesc: desc });
   } catch (e) {
     console.log("Failed to update persistent notification:", e);
+  }
+}
+
+export const updatePersistentNotification = async (options: any = {}) => {
+  lastAppStatusAt = Date.now();
+  await writeStatus(
+    options.title || backgroundServiceOptions.taskTitle,
+    options.body || options.desc || options.message || backgroundServiceOptions.taskDesc,
+    options.force === true
+  );
+};
+
+/** The red number on the app icon (iOS, and Android launchers that show it). */
+export const setAppBadgeCount = async (count: number) => {
+  try {
+    await Notifications.setBadgeCountAsync(Math.max(0, Math.floor(count || 0)));
+  } catch (e) {
+    console.log("Failed to set badge count:", e);
   }
 };
 
