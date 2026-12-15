@@ -101,6 +101,18 @@ bot.initializeLogger(); // watches connectivity and retries failed sends
 consoleApp('Hello', { any: 'data' });
 ```
 
+### Turning Telegram logging on and off
+
+Telegram logging is **off by default**. While off, `consoleApp` only writes to
+the console and the logger keeps no network listener, timer or connection.
+
+```ts
+setTelegramLogging(true);   // start sending logs (e.g. from a developer switch)
+setTelegramLogging(false);  // stop; queued messages are dropped
+isTelegramLoggingEnabled();
+isTelegramLoggerConfigured(); // configureLogger was called with a chat and token
+```
+
 ## Authentication (Supabase)
 
 ```typescript

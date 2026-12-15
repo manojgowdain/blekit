@@ -15,6 +15,10 @@ interface LoggerStatus {
     timestamp: string;
 }
 interface LoggerInstance {
+    /** Starts sending (network listener, retries). Used by setTelegramLogging. */
+    start: () => void;
+    /** Stops sending and drops queued messages. */
+    stop: () => void;
     consoleApp: (...args: any[]) => Promise<void>;
     getCurrentStatus: () => LoggerStatus;
     initializeLogger: () => {
@@ -39,6 +43,15 @@ declare function logs(chatId: string, botTokens: string[]): LoggerInstance;
  * existing logger instead of starting a second one.
  */
 declare function configureLogger(chatId: string, botTokens: string[]): LoggerInstance;
+/**
+ * Turns sending logs to Telegram on or off at runtime (default off). When
+ * off, the logger holds no network listener, timer or connection, and any
+ * queued messages are dropped.
+ */
+declare function setTelegramLogging(enabled: boolean): void;
+declare function isTelegramLoggingEnabled(): boolean;
+/** Whether a Telegram chat and bot token were configured in this build. */
+declare function isTelegramLoggerConfigured(): boolean;
 declare function consoleApp(...args: any[]): Promise<void>;
 declare function getCurrentStatus(): LoggerStatus;
 declare function initializeLogger(): {
@@ -46,4 +59,4 @@ declare function initializeLogger(): {
     getCurrentStatus: () => LoggerStatus;
 };
 
-export { type LoggerInstance, type LoggerStatus, configureLogger, consoleApp, getCurrentStatus, initializeLogger, logs };
+export { type LoggerInstance, type LoggerStatus, configureLogger, consoleApp, getCurrentStatus, initializeLogger, isTelegramLoggerConfigured, isTelegramLoggingEnabled, logs, setTelegramLogging };

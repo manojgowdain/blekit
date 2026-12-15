@@ -63,6 +63,8 @@ __export(index_exports, {
   isNetworkError: () => isNetworkError,
   isNewVersionAvailable: () => isNewVersionAvailable,
   isSkoegleCancelled: () => isSkoegleCancelled,
+  isTelegramLoggerConfigured: () => isTelegramLoggerConfigured,
+  isTelegramLoggingEnabled: () => isTelegramLoggingEnabled,
   isUserAlreadyExistsError: () => isUserAlreadyExistsError,
   logs: () => logs,
   monitorData: () => monitorData,
@@ -79,6 +81,7 @@ __export(index_exports, {
   sendCommand: () => sendCommand,
   sendNormalNotification: () => sendNormalNotification,
   setAppBadgeCount: () => setAppBadgeCount,
+  setTelegramLogging: () => setTelegramLogging,
   skoegle: () => skoegle,
   sleep: () => sleep,
   startBackgroundService: () => startBackgroundService,
@@ -190,6 +193,7 @@ var MAX_QUEUE_SIZE = 100;
 var AUTO_RETRY_INTERVAL = 3e4;
 var OFFLINE_RECHECK_INTERVAL = 1e4;
 var delay = (ms) => new Promise((r) => setTimeout(r, ms));
+var loggingEnabled = false;
 function stringifyData(data) {
   if (data === null) return "null";
   if (data === void 0) return "undefined";
@@ -304,6 +308,9 @@ function logs(chatId, botTokens) {
   let isOnline = false;
   let isProcessing = false;
   let initialized = false;
+  let initRequested = false;
+  let retryTimer = null;
+  let netUnsubscribe = null;
   const queue = createQueue();
   async function checkOnlineStatus() {
     const net = await import_netinfo2.default.fetch();
@@ -342,6 +349,7 @@ function logs(chatId, botTokens) {
     }
   }
   async function processQueue() {
+    if (!loggingEnabled) return;
     if (isProcessing) return;
     if (queue.pending.length === 0) return;
     isProcessing = true;
@@ -383,6 +391,10 @@ ${item.message}`;
     }
   }
   async function consoleApp2(...args) {
+    if (!loggingEnabled) {
+      console.log(...args);
+      return;
+    }
     const message = args.map((arg) => {
       if (typeof arg === "string") return arg;
       return stringifyData(arg);
@@ -408,19 +420,17 @@ ${item.message}`;
       timestamp: (/* @__PURE__ */ new Date()).toISOString()
     };
   }
-  function initializeLogger2() {
-    if (initialized) {
-      return { consoleApp: consoleApp2, getCurrentStatus: getCurrentStatus2 };
-    }
+  function start() {
+    if (initialized || !loggingEnabled) return;
     initialized = true;
     checkOnlineStatus();
-    setInterval(() => {
+    retryTimer = setInterval(() => {
       if (isOnline && queue.failed.length > 0) {
         queue.retryFailed();
         processQueue();
       }
     }, AUTO_RETRY_INTERVAL);
-    import_netinfo2.default.addEventListener((state) => {
+    netUnsubscribe = import_netinfo2.default.addEventListener((state) => {
       const wasOnline = isOnline;
       isOnline = !!(state.isConnected && state.isInternetReachable);
       if (isOnline !== wasOnline) {
@@ -433,9 +443,32 @@ ${item.message}`;
       }
     });
     consoleApp2("\u{1F4F1} Logger initialized");
+  }
+  function stop() {
+    if (retryTimer) clearInterval(retryTimer);
+    retryTimer = null;
+    if (netUnsubscribe) netUnsubscribe();
+    netUnsubscribe = null;
+    initialized = false;
+    queue.items = [];
+    queue.pending = [];
+    queue.failed = [];
+    queue.stats.pending = 0;
+  }
+  function initializeLogger2() {
+    initRequested = true;
+    start();
     return { consoleApp: consoleApp2, getCurrentStatus: getCurrentStatus2 };
   }
-  return { consoleApp: consoleApp2, getCurrentStatus: getCurrentStatus2, initializeLogger: initializeLogger2 };
+  return {
+    consoleApp: consoleApp2,
+    getCurrentStatus: getCurrentStatus2,
+    initializeLogger: initializeLogger2,
+    start: () => {
+      if (initRequested) start();
+    },
+    stop
+  };
 }
 var activeLogger = null;
 var activeLoggerKey = null;
@@ -447,6 +480,20 @@ function configureLogger(chatId, botTokens) {
   activeLogger = logs(chatId, botTokens);
   activeLoggerKey = key;
   return activeLogger;
+}
+function setTelegramLogging(enabled) {
+  const next = Boolean(enabled);
+  if (next === loggingEnabled) return;
+  loggingEnabled = next;
+  if (!activeLogger) return;
+  if (next) activeLogger.start();
+  else activeLogger.stop();
+}
+function isTelegramLoggingEnabled() {
+  return loggingEnabled;
+}
+function isTelegramLoggerConfigured() {
+  return activeLogger !== null;
 }
 async function consoleApp(...args) {
   if (activeLogger) {
@@ -2904,6 +2951,8 @@ function usePhoneRingtone(audioSource) {
   isNetworkError,
   isNewVersionAvailable,
   isSkoegleCancelled,
+  isTelegramLoggerConfigured,
+  isTelegramLoggingEnabled,
   isUserAlreadyExistsError,
   logs,
   monitorData,
@@ -2920,6 +2969,7 @@ function usePhoneRingtone(audioSource) {
   sendCommand,
   sendNormalNotification,
   setAppBadgeCount,
+  setTelegramLogging,
   skoegle,
   sleep,
   startBackgroundService,

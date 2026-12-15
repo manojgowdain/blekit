@@ -36,6 +36,10 @@ export interface LoggerStatus {
 }
 
 export interface LoggerInstance {
+  /** Starts sending (network listener, retries). Used by setTelegramLogging. */
+  start: () => void;
+  /** Stops sending and drops queued messages. */
+  stop: () => void;
   consoleApp: (...args: any[]) => Promise<void>;
   getCurrentStatus: () => LoggerStatus;
   initializeLogger: () => {
@@ -49,6 +53,11 @@ export interface LoggerInstance {
 =========================== */
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Telegram logging is off unless turned on with setTelegramLogging(true).
+// While off, consoleApp only writes to the console and the logger keeps no
+// network listener, timer or connection.
+let loggingEnabled = false;
 
 function stringifyData(data: any): string {
   if (data === null) return "null";
@@ -194,6 +203,9 @@ export function logs(chatId: string, botTokens: string[]): LoggerInstance {
   let isOnline = false;
   let isProcessing = false;
   let initialized = false;
+  let initRequested = false;
+  let retryTimer: ReturnType<typeof setInterval> | null = null;
+  let netUnsubscribe: (() => void) | null = null;
 
   const queue = createQueue();
 
@@ -242,6 +254,7 @@ export function logs(chatId: string, botTokens: string[]): LoggerInstance {
   }
 
   async function processQueue(): Promise<void> {
+    if (!loggingEnabled) return;
     if (isProcessing) return;
     if (queue.pending.length === 0) return;
 
@@ -293,6 +306,11 @@ export function logs(chatId: string, botTokens: string[]): LoggerInstance {
   }
 
   async function consoleApp(...args: any[]): Promise<void> {
+    if (!loggingEnabled) {
+      console.log(...args);
+      return;
+    }
+
     const message = args
       .map((arg: any) => {
         if (typeof arg === "string") return arg;
@@ -325,22 +343,20 @@ export function logs(chatId: string, botTokens: string[]): LoggerInstance {
     };
   }
 
-  function initializeLogger() {
-    if (initialized) {
-      return { consoleApp, getCurrentStatus };
-    }
+  function start() {
+    if (initialized || !loggingEnabled) return;
     initialized = true;
 
     checkOnlineStatus();
 
-    setInterval(() => {
+    retryTimer = setInterval(() => {
       if (isOnline && queue.failed.length > 0) {
         queue.retryFailed();
         processQueue();
       }
     }, AUTO_RETRY_INTERVAL);
 
-    NetInfo.addEventListener((state) => {
+    netUnsubscribe = NetInfo.addEventListener((state) => {
       const wasOnline = isOnline;
       isOnline = !!(state.isConnected && state.isInternetReachable);
 
@@ -355,11 +371,38 @@ export function logs(chatId: string, botTokens: string[]): LoggerInstance {
     });
 
     consoleApp("📱 Logger initialized");
+  }
 
+  function stop() {
+    if (retryTimer) clearInterval(retryTimer);
+    retryTimer = null;
+    if (netUnsubscribe) netUnsubscribe();
+    netUnsubscribe = null;
+    initialized = false;
+
+    // Nothing queued while logging was on is sent later.
+    queue.items = [];
+    queue.pending = [];
+    queue.failed = [];
+    queue.stats.pending = 0;
+  }
+
+  // Starts now when logging is on; otherwise when it is turned on.
+  function initializeLogger() {
+    initRequested = true;
+    start();
     return { consoleApp, getCurrentStatus };
   }
 
-  return { consoleApp, getCurrentStatus, initializeLogger };
+  return {
+    consoleApp,
+    getCurrentStatus,
+    initializeLogger,
+    start: () => {
+      if (initRequested) start();
+    },
+    stop,
+  };
 }
 
 /* ===========================
@@ -387,6 +430,29 @@ export function configureLogger(
   activeLogger = logs(chatId, botTokens);
   activeLoggerKey = key;
   return activeLogger;
+}
+
+/**
+ * Turns sending logs to Telegram on or off at runtime (default off). When
+ * off, the logger holds no network listener, timer or connection, and any
+ * queued messages are dropped.
+ */
+export function setTelegramLogging(enabled: boolean): void {
+  const next = Boolean(enabled);
+  if (next === loggingEnabled) return;
+  loggingEnabled = next;
+  if (!activeLogger) return;
+  if (next) activeLogger.start();
+  else activeLogger.stop();
+}
+
+export function isTelegramLoggingEnabled(): boolean {
+  return loggingEnabled;
+}
+
+/** Whether a Telegram chat and bot token were configured in this build. */
+export function isTelegramLoggerConfigured(): boolean {
+  return activeLogger !== null;
 }
 
 export async function consoleApp(...args: any[]): Promise<void> {
