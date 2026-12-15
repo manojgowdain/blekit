@@ -290,10 +290,7 @@ ${item.message}`;
     }
   }
   async function consoleApp2(...args) {
-    if (!loggingEnabled) {
-      console.log(...args);
-      return;
-    }
+    if (!loggingEnabled) return;
     const message = args.map((arg) => {
       if (typeof arg === "string") return arg;
       return stringifyData(arg);
@@ -398,7 +395,6 @@ async function consoleApp(...args) {
   if (activeLogger) {
     return activeLogger.consoleApp(...args);
   }
-  console.log(...args);
 }
 function getCurrentStatus() {
   if (activeLogger) {
@@ -2415,7 +2411,6 @@ var veryIntensiveTask = async (taskDataArguments = {}) => {
   while (BackgroundService.isRunning()) {
     counter++;
     let bleConnected = false;
-    console.log("Background Tick:", counter);
     if (counter === 1 || counter % reconnectEveryTicks === 0) {
       try {
         bleConnected = await ensureBackgroundBleConnection({
@@ -2531,7 +2526,6 @@ var sendNormalNotification = async (title, body, data = {}, options = {}) => {
       },
       trigger: Platform2.OS === "android" ? { channelId: options.channelId || NOTIFICATION_CHANNELS.default } : null
     });
-    console.log("Local Notification Sent");
   } catch (e) {
     console.log("Failed to send normal notification:", e);
   }

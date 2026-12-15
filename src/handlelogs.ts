@@ -55,8 +55,9 @@ export interface LoggerInstance {
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // Telegram logging is off unless turned on with setTelegramLogging(true).
-// While off, consoleApp only writes to the console and the logger keeps no
-// network listener, timer or connection.
+// consoleApp is the Telegram channel only: while off it does nothing (no
+// console output, no network listener, timer or connection). Use
+// console.log for logs that should appear in the terminal.
 let loggingEnabled = false;
 
 function stringifyData(data: any): string {
@@ -306,10 +307,7 @@ export function logs(chatId: string, botTokens: string[]): LoggerInstance {
   }
 
   async function consoleApp(...args: any[]): Promise<void> {
-    if (!loggingEnabled) {
-      console.log(...args);
-      return;
-    }
+    if (!loggingEnabled) return;
 
     const message = args
       .map((arg: any) => {
@@ -459,7 +457,6 @@ export async function consoleApp(...args: any[]): Promise<void> {
   if (activeLogger) {
     return activeLogger.consoleApp(...args);
   }
-  console.log(...args);
 }
 
 export function getCurrentStatus(): LoggerStatus {

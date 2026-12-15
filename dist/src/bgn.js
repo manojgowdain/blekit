@@ -1274,7 +1274,6 @@ var veryIntensiveTask = async (taskDataArguments = {}) => {
   while (import_react_native_background_actions.default.isRunning()) {
     counter++;
     let bleConnected = false;
-    console.log("Background Tick:", counter);
     if (counter === 1 || counter % reconnectEveryTicks === 0) {
       try {
         bleConnected = await ensureBackgroundBleConnection({
@@ -1390,7 +1389,6 @@ var sendNormalNotification = async (title, body, data = {}, options = {}) => {
       },
       trigger: import_react_native2.Platform.OS === "android" ? { channelId: options.channelId || NOTIFICATION_CHANNELS.default } : null
     });
-    console.log("Local Notification Sent");
   } catch (e) {
     console.log("Failed to send normal notification:", e);
   }

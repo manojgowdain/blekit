@@ -17,7 +17,6 @@ async function consoleApp(...args) {
   if (activeLogger) {
     return activeLogger.consoleApp(...args);
   }
-  console.log(...args);
 }
 
 // src/bgn.ts

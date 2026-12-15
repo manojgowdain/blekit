@@ -252,7 +252,6 @@ export const veryIntensiveTask = async (taskDataArguments: any = {}) => {
     counter++;
     let bleConnected = false;
 
-    console.log("Background Tick:", counter);
 
     if (counter === 1 || counter % reconnectEveryTicks === 0) {
       try {
@@ -419,7 +418,6 @@ export const sendNormalNotification = async (
           : null,
     });
 
-    console.log("Local Notification Sent");
   } catch (e) {
     console.log("Failed to send normal notification:", e);
   }

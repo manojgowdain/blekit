@@ -103,8 +103,9 @@ consoleApp('Hello', { any: 'data' });
 
 ### Turning Telegram logging on and off
 
-Telegram logging is **off by default**. While off, `consoleApp` only writes to
-the console and the logger keeps no network listener, timer or connection.
+Telegram logging is **off by default**. `consoleApp` is the Telegram channel
+only: while off it does nothing (no console output, no network listener, timer
+or connection). Use `console.log` for logs that belong in the terminal.
 
 ```ts
 setTelegramLogging(true);   // start sending logs (e.g. from a developer switch)
