@@ -1,5 +1,5 @@
 export { LoggerInstance, LoggerStatus, configureLogger, consoleApp, getCurrentStatus, initializeLogger, logs } from './src/handlelogs.js';
-export { AuthConfig, AuthResult, AuthStorage, SignUpResult, UpdateUserAttributes, auth, configureAuth, getAuthClient, getAuthErrorMessage, isNetworkError, isUserAlreadyExistsError, normalizeEmail } from './src/auth.js';
+export { AuthConfig, AuthResult, AuthStorage, DeviceInfo, LoginSession, SignUpResult, UpdateUserAttributes, auth, configureAuth, getAuthClient, getAuthErrorMessage, isNetworkError, isUserAlreadyExistsError, normalizeEmail } from './src/auth.js';
 export { ChatResult, HaloConfig, HaloHistoryMessage, HaloLimits, askHalo, configureHalo, getHaloUsage, isHaloRateLimited } from './src/halo.js';
 export { SkoegleConfig, SkoegleUser, configureSkoegle, isSkoegleCancelled, skoegle } from './src/skoegle.js';
 export { NOTIFICATION_CHANNELS, backgroundServiceOptions, cancelAllNotifications, cancelNotification, configureNotifications, getLastNotificationResponse, isBackgroundServiceRunning, requestNotificationPermission, sendNormalNotification, setAppBadgeCount, sleep, startBackgroundService, stopBackgroundService, subscribeToBackgroundBle, subscribeToBackgroundTicks, subscribeToNotificationTaps, updatePersistentNotification, veryIntensiveTask } from './src/bgn.js';

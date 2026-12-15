@@ -123,12 +123,18 @@ async function resendSignupCode(email) {
   });
   if (error) throw error;
 }
+var signingOutLocally = false;
 async function signOut() {
+  signingOutLocally = true;
   try {
     const { error } = await getAuthClient().auth.signOut({ scope: "local" });
     if (error) console.log("Supabase sign out failed:", error.message);
   } catch (error) {
     console.log("Supabase sign out failed:", error);
+  } finally {
+    setTimeout(() => {
+      signingOutLocally = false;
+    }, 1e3);
   }
 }
 async function requestPasswordReset(email) {
@@ -183,7 +189,104 @@ function manageAutoRefresh() {
     });
   };
 }
+function decodeJwtPayload(token) {
+  try {
+    const part = token.split(".")[1];
+    const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - base64.length % 4) % 4);
+    return JSON.parse(globalThis.atob(padded));
+  } catch {
+    return null;
+  }
+}
+async function getCurrentSessionId() {
+  const { data } = await getAuthClient().auth.getSession();
+  const token = data?.session?.access_token;
+  return token ? decodeJwtPayload(token)?.session_id ?? null : null;
+}
+async function registerDevice(info) {
+  const supabase = getAuthClient();
+  const { data } = await supabase.auth.getSession();
+  const session = data?.session;
+  const sessionId = session?.access_token ? decodeJwtPayload(session.access_token)?.session_id : null;
+  if (!session || !sessionId) return;
+  const { error } = await supabase.from("device_sessions").upsert({
+    session_id: sessionId,
+    user_id: session.user.id,
+    device_name: info.deviceName ?? null,
+    platform: info.platform ?? null,
+    os_version: info.osVersion ?? null,
+    app_version: info.appVersion ?? null,
+    last_seen_at: (/* @__PURE__ */ new Date()).toISOString()
+  });
+  if (error) console.log("Could not register device session:", error.message);
+}
+async function listSessions() {
+  const supabase = getAuthClient();
+  const currentId = await getCurrentSessionId();
+  if (!currentId) throw new Error("You're not signed in.");
+  const { data, error } = await supabase.rpc("list_my_sessions");
+  if (error) throw error;
+  const sessions = (data || []).map((row) => ({
+    id: row.id,
+    current: row.id === currentId,
+    createdAt: row.created_at ?? null,
+    lastActiveAt: row.last_active_at ?? row.created_at ?? null,
+    userAgent: row.user_agent ?? null,
+    ip: row.ip ?? null,
+    deviceName: row.device_name ?? null,
+    platform: row.platform ?? null,
+    osVersion: row.os_version ?? null,
+    appVersion: row.app_version ?? null
+  }));
+  return sessions.sort((a, b) => Number(b.current) - Number(a.current));
+}
+async function revokeSession(sessionId) {
+  const { data, error } = await getAuthClient().rpc("revoke_my_session", { target: sessionId });
+  if (error) throw error;
+  return Boolean(data);
+}
+async function signOutOtherSessions() {
+  const { error } = await getAuthClient().auth.signOut({ scope: "others" });
+  if (error) throw error;
+}
+function watchRemoteSignOut(onRevoked) {
+  const supabase = getAuthClient();
+  let lastCheck = 0;
+  const check = async () => {
+    if (Date.now() - lastCheck < 30 * 1e3) return;
+    lastCheck = Date.now();
+    const { data } = await supabase.auth.getSession();
+    if (!data?.session) return;
+    const { error } = await supabase.auth.getUser();
+    if (!error) return;
+    const code = error.code || "";
+    const status = error.status || 0;
+    if (code === "session_not_found" || code === "refresh_token_not_found" || status === 403 && !isNetworkError(error)) {
+      onRevoked();
+    }
+  };
+  const { data: listener } = supabase.auth.onAuthStateChange((event) => {
+    if (event === "SIGNED_OUT" && !signingOutLocally) onRevoked();
+  });
+  const appState = import_react_native.AppState.addEventListener("change", (state) => {
+    if (state === "active") check().catch(() => {
+    });
+  });
+  check().catch(() => {
+  });
+  return () => {
+    listener?.subscription?.unsubscribe();
+    appState.remove();
+  };
+}
 var auth = {
+  getCurrentSessionId,
+  registerDevice,
+  listSessions,
+  revokeSession,
+  signOutOtherSessions,
+  watchRemoteSignOut,
   signUp,
   signIn,
   verifySignupCode,

@@ -169,12 +169,20 @@ async function resendSignupCode(email: string): Promise<void> {
 
 // Ends the session on this device only. Never throws: logging out has to
 // work offline, so a failed server call is only logged.
+// True while this phone signs itself out, so watchRemoteSignOut ignores it.
+let signingOutLocally = false;
+
 async function signOut(): Promise<void> {
+  signingOutLocally = true;
   try {
     const { error } = await getAuthClient().auth.signOut({ scope: "local" });
     if (error) console.log("Supabase sign out failed:", error.message);
   } catch (error) {
     console.log("Supabase sign out failed:", error);
+  } finally {
+    setTimeout(() => {
+      signingOutLocally = false;
+    }, 1000);
   }
 }
 
@@ -264,7 +272,158 @@ function manageAutoRefresh(): () => void {
   };
 }
 
+/* ===========================
+   SESSIONS (signed-in devices)
+   Needs the SQL in blekit's README ("Login sessions"):
+   public.device_sessions, list_my_sessions(), revoke_my_session().
+=========================== */
+
+export interface DeviceInfo {
+  deviceName?: string;
+  platform?: string;
+  osVersion?: string;
+  appVersion?: string;
+}
+
+export interface LoginSession {
+  id: string;
+  current: boolean;
+  createdAt: string | null;
+  lastActiveAt: string | null;
+  userAgent: string | null;
+  ip: string | null;
+  deviceName: string | null;
+  platform: string | null;
+  osVersion: string | null;
+  appVersion: string | null;
+}
+
+function decodeJwtPayload(token: string): any {
+  try {
+    const part = token.split(".")[1];
+    const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    return JSON.parse(globalThis.atob(padded));
+  } catch {
+    return null;
+  }
+}
+
+/** The id of this phone's Supabase session, or null when signed out. */
+async function getCurrentSessionId(): Promise<string | null> {
+  const { data } = await getAuthClient().auth.getSession();
+  const token = data?.session?.access_token;
+  return token ? decodeJwtPayload(token)?.session_id ?? null : null;
+}
+
+/** Saves this phone's name for the current session, so the list can show it. */
+async function registerDevice(info: DeviceInfo): Promise<void> {
+  const supabase = getAuthClient();
+  const { data } = await supabase.auth.getSession();
+  const session = data?.session;
+  const sessionId = session?.access_token ? decodeJwtPayload(session.access_token)?.session_id : null;
+  if (!session || !sessionId) return;
+
+  const { error } = await supabase.from("device_sessions").upsert({
+    session_id: sessionId,
+    user_id: session.user.id,
+    device_name: info.deviceName ?? null,
+    platform: info.platform ?? null,
+    os_version: info.osVersion ?? null,
+    app_version: info.appVersion ?? null,
+    last_seen_at: new Date().toISOString(),
+  });
+  if (error) console.log("Could not register device session:", error.message);
+}
+
+/** Every signed-in session of this user, this phone first. */
+async function listSessions(): Promise<LoginSession[]> {
+  const supabase = getAuthClient();
+  const currentId = await getCurrentSessionId();
+  if (!currentId) throw new Error("You're not signed in.");
+
+  const { data, error } = await supabase.rpc("list_my_sessions");
+  if (error) throw error;
+
+  const sessions: LoginSession[] = (data || []).map((row: any) => ({
+    id: row.id,
+    current: row.id === currentId,
+    createdAt: row.created_at ?? null,
+    lastActiveAt: row.last_active_at ?? row.created_at ?? null,
+    userAgent: row.user_agent ?? null,
+    ip: row.ip ?? null,
+    deviceName: row.device_name ?? null,
+    platform: row.platform ?? null,
+    osVersion: row.os_version ?? null,
+    appVersion: row.app_version ?? null,
+  }));
+
+  return sessions.sort((a, b) => Number(b.current) - Number(a.current));
+}
+
+/**
+ * Signs out one session (another phone). Its refresh token stops working at
+ * once; an access token it already holds expires within the JWT expiry
+ * (1 hour by default).
+ */
+async function revokeSession(sessionId: string): Promise<boolean> {
+  const { data, error } = await getAuthClient().rpc("revoke_my_session", { target: sessionId });
+  if (error) throw error;
+  return Boolean(data);
+}
+
+/** Signs out every session except this phone's. */
+async function signOutOtherSessions(): Promise<void> {
+  const { error } = await getAuthClient().auth.signOut({ scope: "others" });
+  if (error) throw error;
+}
+
+/**
+ * Calls onRevoked when this phone's session was ended elsewhere (another
+ * device signed it out, or the account was signed out everywhere).
+ * Network problems never count. Returns an unsubscribe function.
+ */
+function watchRemoteSignOut(onRevoked: () => void): () => void {
+  const supabase = getAuthClient();
+  let lastCheck = 0;
+
+  const check = async () => {
+    if (Date.now() - lastCheck < 30 * 1000) return;
+    lastCheck = Date.now();
+
+    const { data } = await supabase.auth.getSession();
+    if (!data?.session) return; // no Supabase session on this phone: nothing to watch
+
+    const { error } = await supabase.auth.getUser();
+    if (!error) return;
+    const code = (error as any).code || "";
+    const status = (error as any).status || 0;
+    if (code === "session_not_found" || code === "refresh_token_not_found" || (status === 403 && !isNetworkError(error))) {
+      onRevoked();
+    }
+  };
+
+  const { data: listener } = supabase.auth.onAuthStateChange((event) => {
+    if (event === "SIGNED_OUT" && !signingOutLocally) onRevoked();
+  });
+  const appState = AppState.addEventListener("change", (state) => {
+    if (state === "active") check().catch(() => {});
+  });
+  check().catch(() => {});
+
+  return () => {
+    listener?.subscription?.unsubscribe();
+    appState.remove();
+  };
+}
+
 export const auth = {
+  getCurrentSessionId,
+  registerDevice,
+  listSessions,
+  revokeSession,
+  signOutOtherSessions,
+  watchRemoteSignOut,
   signUp,
   signIn,
   verifySignupCode,

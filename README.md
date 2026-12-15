@@ -124,6 +124,21 @@ Also available: `auth.signUp`, `auth.verifySignupCode`, `auth.resendSignupCode`,
 `auth.updatePassword`, `auth.getUser`, `auth.updateUser`, and `getAuthClient()`
 for the underlying Supabase client.
 
+### Login sessions
+
+```ts
+await auth.registerDevice({ deviceName, platform, osVersion, appVersion }); // after sign-in
+const sessions = await auth.listSessions();      // this phone first, current: true
+await auth.revokeSession(sessions[1].id);         // sign out one other device
+await auth.signOutOtherSessions();                // sign out every other device
+const stop = auth.watchRemoteSignOut(() => logout()); // this phone was signed out elsewhere
+```
+
+These need a `device_sessions` table and two `security definer` functions
+(`list_my_sessions`, `revoke_my_session`) that only touch the caller's own
+sessions. The SQL is in the Halo Band app repo:
+`supabase/migrations/20261215010000_login_sessions.sql`.
+
 ## Expo Plugin
 
 If you are using Expo, `blekit` includes a config plugin to automatically configure Android background services and Bluetooth permissions.

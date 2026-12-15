@@ -53,7 +53,51 @@ declare function updateUser(attributes: UpdateUserAttributes): Promise<User>;
  * Supabase recommends for React Native. Returns a function that stops it.
  */
 declare function manageAutoRefresh(): () => void;
+interface DeviceInfo {
+    deviceName?: string;
+    platform?: string;
+    osVersion?: string;
+    appVersion?: string;
+}
+interface LoginSession {
+    id: string;
+    current: boolean;
+    createdAt: string | null;
+    lastActiveAt: string | null;
+    userAgent: string | null;
+    ip: string | null;
+    deviceName: string | null;
+    platform: string | null;
+    osVersion: string | null;
+    appVersion: string | null;
+}
+/** The id of this phone's Supabase session, or null when signed out. */
+declare function getCurrentSessionId(): Promise<string | null>;
+/** Saves this phone's name for the current session, so the list can show it. */
+declare function registerDevice(info: DeviceInfo): Promise<void>;
+/** Every signed-in session of this user, this phone first. */
+declare function listSessions(): Promise<LoginSession[]>;
+/**
+ * Signs out one session (another phone). Its refresh token stops working at
+ * once; an access token it already holds expires within the JWT expiry
+ * (1 hour by default).
+ */
+declare function revokeSession(sessionId: string): Promise<boolean>;
+/** Signs out every session except this phone's. */
+declare function signOutOtherSessions(): Promise<void>;
+/**
+ * Calls onRevoked when this phone's session was ended elsewhere (another
+ * device signed it out, or the account was signed out everywhere).
+ * Network problems never count. Returns an unsubscribe function.
+ */
+declare function watchRemoteSignOut(onRevoked: () => void): () => void;
 declare const auth: {
+    getCurrentSessionId: typeof getCurrentSessionId;
+    registerDevice: typeof registerDevice;
+    listSessions: typeof listSessions;
+    revokeSession: typeof revokeSession;
+    signOutOtherSessions: typeof signOutOtherSessions;
+    watchRemoteSignOut: typeof watchRemoteSignOut;
     signUp: typeof signUp;
     signIn: typeof signIn;
     verifySignupCode: typeof verifySignupCode;
@@ -71,4 +115,4 @@ declare function isUserAlreadyExistsError(error: any): boolean;
 /** Turns Supabase / validation errors into messages a user can act on. */
 declare function getAuthErrorMessage(error: any, fallback?: string): string;
 
-export { type AuthConfig, type AuthResult, type AuthStorage, type SignUpResult, type UpdateUserAttributes, auth, configureAuth, getAuthClient, getAuthErrorMessage, isNetworkError, isUserAlreadyExistsError, normalizeEmail };
+export { type AuthConfig, type AuthResult, type AuthStorage, type DeviceInfo, type LoginSession, type SignUpResult, type UpdateUserAttributes, auth, configureAuth, getAuthClient, getAuthErrorMessage, isNetworkError, isUserAlreadyExistsError, normalizeEmail };
