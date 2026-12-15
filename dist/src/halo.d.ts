@@ -15,6 +15,7 @@ interface ChatResult {
 declare function askHalo(prompt: string, options?: {
     language?: string;
     data?: unknown;
+    userName?: string;
 }): Promise<ChatResult>;
 
 export { type ChatResult, type HaloConfig, askHalo, configureHalo };
